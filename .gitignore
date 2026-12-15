@@ -1,0 +1,9 @@
+# Секреты и личные данные — никогда в git
+.env
+data/
+*.session
+*.session-journal
+
+# Окружение Python
+.venv/
+__pycache__/
