@@ -1,0 +1,384 @@
+"""
+Бэкенд Discord для форка AyuGram.
+
+AyuGram сам запускает этот скрипт (QProcess) и общается с ним через stdin/stdout:
+одна строка JSON = одно сообщение. Наружу ничего не открывается — ни портов,
+ни именованных каналов, поговорить с бэкендом может только запустивший его AyuGram.
+
+Запуск:
+    python discord_backend.py            # настоящий Discord (токен из .env)
+    python discord_backend.py --fake     # тестовый режим без Discord: эхо-собеседник
+
+Протокол описан в docs/fork-design.md.
+
+ВАЖНО: stdout — только для протокола. Все логи идут в stderr и data/backend.log.
+"""
+
+import asyncio
+import json
+import logging
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+PROTOCOL_VERSION = 1
+
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "data"
+CACHE_DIR = DATA_DIR / "cache"          # аватарки и вложения
+CHANNELS_FILE = DATA_DIR / "channels.json"
+DATA_DIR.mkdir(exist_ok=True)
+CACHE_DIR.mkdir(exist_ok=True)
+
+# --- stdout забираем себе, чтобы никакой print() из библиотек не сломал протокол ---
+_proto_out = sys.stdout.buffer
+sys.stdout = sys.stderr
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=[
+        logging.StreamHandler(sys.stderr),
+        logging.FileHandler(DATA_DIR / "backend.log", encoding="utf-8"),
+    ],
+)
+logging.getLogger("discord").setLevel(logging.WARNING)
+log = logging.getLogger("backend")
+
+DISCORD_EPOCH_MS = 1420070400000
+
+
+# --- Протокол ------------------------------------------------------------------
+
+_write_lock = threading.Lock()
+
+
+def send(obj: dict) -> None:
+    """Отправить сообщение в AyuGram (одна строка JSON)."""
+    line = json.dumps(obj, ensure_ascii=False) + "\n"
+    with _write_lock:
+        _proto_out.write(line.encode("utf-8"))
+        _proto_out.flush()
+
+
+def start_stdin_reader(loop: asyncio.AbstractEventLoop, handler) -> None:
+    """
+    Читаем stdin в отдельном потоке: асинхронное чтение stdin на Windows
+    работает плохо. Каждая строка передаётся в handler внутри event loop.
+    Когда AyuGram закрывается, stdin закрывается — и бэкенд завершается сам.
+    """
+    def worker():
+        for raw in sys.stdin.buffer:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                log.warning("Битая строка от AyuGram: %r", line[:200])
+                continue
+            asyncio.run_coroutine_threadsafe(handler(msg), loop)
+        log.info("stdin закрыт — AyuGram завершился, выходим")
+        loop.call_soon_threadsafe(loop.stop)
+
+    threading.Thread(target=worker, daemon=True, name="stdin").start()
+
+
+# --- Номера каналов ---------------------------------------------------------------
+
+class ChannelNumbers:
+    """
+    Каждому каналу Discord выдаём постоянный маленький номер n (1, 2, 3...).
+    Из него AyuGram делает ID фейкового собеседника, поэтому номер не должен
+    меняться между запусками (иначе слетят настройки чатов). Храним в channels.json.
+    """
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.by_channel: dict[str, int] = {}
+        if path.exists():
+            self.by_channel = json.loads(path.read_text(encoding="utf-8"))
+        self.by_n = {n: ch for ch, n in self.by_channel.items()}
+
+    def get(self, channel_id: int | str) -> int:
+        key = str(channel_id)
+        if key not in self.by_channel:
+            n = max(self.by_n, default=0) + 1
+            self.by_channel[key] = n
+            self.by_n[n] = key
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.by_channel, indent=2), encoding="utf-8")
+            tmp.replace(self.path)
+        return self.by_channel[key]
+
+    def channel(self, n: int) -> str | None:
+        return self.by_n.get(n)
+
+
+def local_id(snowflake: int) -> int:
+    """
+    ID сообщения для AyuGram. Snowflake Discord (~2^60) не помещается в диапазон
+    серверных ID Telegram (< 2^56), поэтому берём время в мс (39 бит) и счётчик
+    (12 бит): 51 бит, порядок по времени сохраняется. Биты воркера/процесса
+    отбрасываем — совпадение в одном ЛС в одну миллисекунду практически невозможно.
+    """
+    return ((snowflake >> 22) << 12) | (snowflake & 0xFFF)
+
+
+def snowflake_date(snowflake: int) -> int:
+    """Unix-время (секунды) из snowflake."""
+    return ((snowflake >> 22) + DISCORD_EPOCH_MS) // 1000
+
+
+# --- Тестовый режим без Discord ------------------------------------------------------
+
+async def run_fake() -> None:
+    """Один фейковый собеседник, отвечает эхом. Для отладки форка без Discord."""
+    numbers = ChannelNumbers(DATA_DIR / "channels_fake.json")
+    n = numbers.get("fake-1")
+    history: list[dict] = []
+    counter = 0
+
+    def make_msg(text: str, out: bool) -> dict:
+        nonlocal counter
+        counter += 1
+        ms = int(time.time() * 1000) - DISCORD_EPOCH_MS
+        return {
+            "id": (ms << 12) | (counter & 0xFFF),
+            "discord_id": str(counter),
+            "out": out,
+            "author_id": "me" if out else "fake-1",
+            "author_name": "Вы" if out else "Тестовый собеседник",
+            "text": text,
+            "date": int(time.time()),
+            "attachments": [],
+        }
+
+    history.append(make_msg("Привет! Я тестовый собеседник из бэкенда. Напиши мне что-нибудь.", False))
+
+    async def handle(msg: dict):
+        t = msg.get("type")
+        if t == "hello":
+            send({"type": "ready", "version": PROTOCOL_VERSION, "me": {"id": "me", "name": "Тест"}})
+            send({"type": "chats", "chats": [{
+                "n": n, "channel_id": "fake-1", "name": "Тестовый собеседник",
+                "is_group": False, "avatar_path": None,
+                "last_message": history[-1],
+            }]})
+        elif t == "history":
+            send({"type": "history", "n": msg["n"], "messages": history[-msg.get("limit", 50):]})
+        elif t == "send":
+            mine = make_msg(msg.get("text", ""), True)
+            history.append(mine)
+            send({"type": "sent", "nonce": msg.get("nonce"), "id": mine["id"],
+                  "discord_id": mine["discord_id"], "date": mine["date"]})
+            await asyncio.sleep(1)
+            echo = make_msg("Эхо: " + msg.get("text", ""), False)
+            history.append(echo)
+            send({"type": "message", "n": msg["n"], "msg": echo})
+        elif t == "read":
+            pass
+
+    loop = asyncio.get_running_loop()
+    start_stdin_reader(loop, handle)
+    log.info("Тестовый режим запущен (канал n=%d)", n)
+    await asyncio.Event().wait()
+
+
+# --- Настоящий Discord ----------------------------------------------------------------
+
+async def run_discord() -> None:
+    import discord  # импорт здесь, чтобы тестовый режим работал и без библиотеки
+
+    load_dotenv(BASE_DIR / ".env")
+    token = os.getenv("DISCORD_TOKEN", "").strip()
+    if not token:
+        log.error("В .env нет DISCORD_TOKEN")
+        send({"type": "error", "error": "no_token"})
+        return
+
+    numbers = ChannelNumbers(CHANNELS_FILE)
+    client = discord.Client()
+    ready = asyncio.Event()
+    # nonce отправленных из AyuGram сообщений: их on_message не пересылаем обратно
+    pending_nonces: dict[int, str] = {}
+    # local id -> snowflake (для подгрузки истории «до сообщения X»)
+    known_ids: dict[int, int] = {}
+
+    def is_dm(channel) -> bool:
+        return isinstance(channel, (discord.DMChannel, discord.GroupChannel))
+
+    def channel_name(channel) -> str:
+        if isinstance(channel, discord.DMChannel):
+            return channel.recipient.display_name if channel.recipient else "Discord"
+        if channel.name:
+            return channel.name
+        return ", ".join(u.display_name for u in channel.recipients[:3]) or "Группа"
+
+    async def avatar_path(channel) -> str | None:
+        """Скачивает аватарку в кэш (один раз) и возвращает путь к файлу."""
+        try:
+            if isinstance(channel, discord.DMChannel) and channel.recipient:
+                asset, key = channel.recipient.display_avatar, f"u{channel.recipient.id}"
+            elif isinstance(channel, discord.GroupChannel) and channel.icon:
+                asset, key = channel.icon, f"g{channel.id}"
+            else:
+                return None
+            path = CACHE_DIR / f"avatar_{key}_{asset.key}.png"
+            if not path.exists():
+                path.write_bytes(await asset.with_format("png").with_size(160).read())
+            return str(path)
+        except Exception as e:
+            log.warning("Аватарка не скачалась: %s", e)
+            return None
+
+    async def to_msg(message) -> dict:
+        """Сообщение Discord -> формат протокола. Вложения скачиваются в кэш."""
+        attachments = []
+        for att in message.attachments:
+            path = CACHE_DIR / f"{message.id}_{att.filename}"
+            try:
+                if not path.exists():
+                    path.write_bytes(await att.read())
+                attachments.append({"path": str(path), "name": att.filename,
+                                    "mime": att.content_type or "", "size": att.size})
+            except Exception as e:
+                log.warning("Вложение %s не скачалось: %s", att.filename, e)
+        text = message.content
+        if message.stickers:
+            text += "".join(f"\n[стикер: {s.name}]" for s in message.stickers)
+        lid = local_id(message.id)
+        known_ids[lid] = message.id
+        reply = message.reference.message_id if message.reference else None
+        return {
+            "id": lid,
+            "discord_id": str(message.id),
+            "out": message.author.id == client.user.id,
+            "author_id": str(message.author.id),
+            "author_name": message.author.display_name,
+            "text": text,
+            "date": int(message.created_at.timestamp()),
+            "attachments": attachments,
+            "reply_to": local_id(reply) if reply else None,
+        }
+
+    def channel_by_n(n: int):
+        cid = numbers.channel(n)
+        return client.get_channel(int(cid)) if cid else None
+
+    async def send_chats():
+        chats = []
+        # Сортируем по последнему сообщению (по snowflake), берём 50 свежих
+        channels = sorted(
+            (c for c in client.private_channels if is_dm(c)),
+            key=lambda c: c.last_message_id or 0, reverse=True,
+        )[:50]
+        for ch in channels:
+            chats.append({
+                "n": numbers.get(ch.id),
+                "channel_id": str(ch.id),
+                "name": channel_name(ch),
+                "is_group": isinstance(ch, discord.GroupChannel),
+                "avatar_path": await avatar_path(ch),
+                # Текст последнего сообщения не грузим (50 запросов к Discord подряд
+                # выглядят как бот) — только время, AyuGram догрузит историю сам.
+                "last_message_date": snowflake_date(ch.last_message_id) if ch.last_message_id else 0,
+            })
+        send({"type": "chats", "chats": chats})
+
+    @client.event
+    async def on_ready():
+        log.info("Discord: вошёл как %s", client.user)
+        ready.set()
+
+    @client.event
+    async def on_message(message):
+        if not is_dm(message.channel):
+            return
+        if message.type not in (discord.MessageType.default, discord.MessageType.reply):
+            return
+        if message.nonce is not None and pending_nonces.pop(str(message.nonce), None) is not None:
+            return  # это мы отправили из AyuGram, ответ уже ушёл как "sent"
+        send({"type": "message", "n": numbers.get(message.channel.id), "msg": await to_msg(message)})
+
+    async def handle(msg: dict):
+        t = msg.get("type")
+        try:
+            if t == "hello":
+                await ready.wait()
+                send({"type": "ready", "version": PROTOCOL_VERSION,
+                      "me": {"id": str(client.user.id), "name": client.user.display_name}})
+                await send_chats()
+
+            elif t == "history":
+                ch = channel_by_n(msg["n"])
+                if ch is None:
+                    send({"type": "history", "n": msg["n"], "messages": []})
+                    return
+                before = None
+                if msg.get("before_id"):
+                    sf = known_ids.get(msg["before_id"])
+                    if sf is None:  # восстанавливаем примерный snowflake из local id
+                        sf = ((msg["before_id"] >> 12) << 22) | (msg["before_id"] & 0xFFF)
+                    before = discord.Object(id=sf)
+                limit = min(int(msg.get("limit", 50)), 100)
+                messages = [m async for m in ch.history(limit=limit, before=before)]
+                messages.reverse()  # от старых к новым
+                send({"type": "history", "n": msg["n"],
+                      "messages": [await to_msg(m) for m in messages
+                                   if m.type in (discord.MessageType.default, discord.MessageType.reply)]})
+
+            elif t == "send":
+                ch = channel_by_n(msg["n"])
+                if ch is None:
+                    send({"type": "sent", "nonce": msg.get("nonce"), "error": "no_channel"})
+                    return
+                # Свой nonce для Discord: по нему on_message узнает наше же сообщение
+                dc_nonce = str(int(time.time() * 1000) - DISCORD_EPOCH_MS << 22)
+                pending_nonces[dc_nonce] = msg.get("nonce")
+                files = [discord.File(p) for p in msg.get("files", [])]
+                sent = await ch.send(msg.get("text") or None, files=files or None, nonce=dc_nonce)
+                lid = local_id(sent.id)
+                known_ids[lid] = sent.id
+                send({"type": "sent", "nonce": msg.get("nonce"), "id": lid,
+                      "discord_id": str(sent.id), "date": int(sent.created_at.timestamp())})
+
+            elif t == "read":
+                ch = channel_by_n(msg["n"])
+                sf = known_ids.get(msg.get("up_to_id"))
+                # У групповых ЛС в discord.py-self нет get_partial_message —
+                # для них прочтение пока не отмечаем (лишний запрос к Discord не нужен)
+                if sf and isinstance(ch, discord.DMChannel):
+                    await ch.get_partial_message(sf).ack()
+
+            else:
+                log.warning("Неизвестный тип сообщения от AyuGram: %s", t)
+        except Exception as e:
+            log.exception("Ошибка при обработке %s", t)
+            if t == "send":
+                send({"type": "sent", "nonce": msg.get("nonce"), "error": str(e)})
+
+    loop = asyncio.get_running_loop()
+    start_stdin_reader(loop, handle)
+    await client.start(token)
+
+
+def main():
+    fake = "--fake" in sys.argv
+    log.info("Бэкенд Discord запущен (%s), протокол v%d", "тест" if fake else "Discord", PROTOCOL_VERSION)
+    try:
+        asyncio.run(run_fake() if fake else run_discord())
+    except RuntimeError as e:
+        # loop.stop() из потока stdin при закрытии AyuGram — штатный выход
+        if "Event loop stopped" not in str(e):
+            raise
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
