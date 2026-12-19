@@ -40,6 +40,8 @@ assert h["type"] == "history" and len(h["messages"]) >= 1
 send({"type": "send", "n": n, "text": "проверка", "nonce": "abc"})
 s = recv()
 assert s["type"] == "sent" and s["nonce"] == "abc" and s["id"] > h["messages"][-1]["id"]
+t = recv()
+assert t["type"] == "typing"
 e = recv()
 assert e["type"] == "message" and e["msg"]["text"] == "Эхо: проверка"
 assert e["msg"]["id"] < (1 << 56), "id не влезает в серверный диапазон Telegram"

@@ -176,8 +176,11 @@ async def run_fake() -> None:
             history.append(mine)
             send({"type": "sent", "nonce": msg.get("nonce"), "id": mine["id"],
                   "discord_id": mine["discord_id"], "date": mine["date"]})
+            send({"type": "typing", "n": msg["n"], "author_name": "Тестовый собеседник"})
             await asyncio.sleep(1)
-            echo = make_msg("Эхо: " + msg.get("text", ""), False)
+            files = msg.get("files") or []
+            echo = make_msg("Эхо: " + msg.get("text", "")
+                            + (f" (+ файлов: {len(files)})" if files else ""), False)
             history.append(echo)
             send({"type": "message", "n": msg["n"], "msg": echo})
         elif t == "read":
@@ -203,6 +206,25 @@ async def run_discord() -> None:
 
     numbers = ChannelNumbers(CHANNELS_FILE)
     client = discord.Client()
+
+    # Отметки о прочтении (ack). Частые ack — самый заметный признак self-bot,
+    # и Discord/Cloudflare за них банит (429, Cloudflare 1015). Поэтому:
+    #  - по умолчанию выключено (DISCORD_SYNC_READ=1 в .env — включить);
+    #  - если включено: копим, шлём не раньше чем через READ_DELAY секунд,
+    #    по одному каналу за раз с паузой, только последнее сообщение;
+    #  - при любом 429 — выключаем на READ_BAN_PAUSE секунд.
+    sync_read = os.getenv("DISCORD_SYNC_READ", "0").strip() == "1"
+    READ_DELAY = 10
+    READ_GAP = 3
+    READ_BAN_PAUSE = 15 * 60
+    read_pending: dict[int, int] = {}       # n -> последний прочитанный local id
+    read_acked: dict[int, int] = {}         # n -> что уже отправили
+    read_state = {"task": None, "paused_until": 0.0}
+
+    # Истории запрашиваем по одной с паузой: при старте AyuGram просит
+    # сразу 15 историй, и залп из 15 запросов к Discord — лишний риск.
+    history_lock = asyncio.Lock()
+    HISTORY_GAP = 1.0
     ready = asyncio.Event()
     # nonce отправленных из AyuGram сообщений: их on_message не пересылаем обратно
     pending_nonces: dict[int, str] = {}
@@ -247,8 +269,11 @@ async def run_discord() -> None:
             item = {"name": att.filename, "url": att.url,
                     "mime": att.content_type or "", "size": att.size}
             path = CACHE_DIR / f"{message.id}_{att.filename}"
+            # Картинки качаем всегда (AyuGram покажет их как фото), но не больше 8 МБ.
+            # Остальные файлы — только для новых сообщений.
+            is_image = (att.content_type or "").startswith("image/") and att.size <= 8 * 1024 * 1024
             try:
-                if download and not path.exists():
+                if (download or is_image) and not path.exists():
                     path.write_bytes(await att.read())
                 if path.exists():
                     item["path"] = str(path)
@@ -287,10 +312,11 @@ async def run_discord() -> None:
                 return None
         return ch
 
-    def chat_info(ch) -> dict:
-        """Имя и тип чата — шлём вместе с сообщением, чтобы AyuGram мог
+    async def chat_info(ch) -> dict:
+        """Имя, тип и аватарка чата — шлём вместе с сообщением, чтобы AyuGram мог
         создать чат с собеседником, которого не было в стартовом списке."""
-        return {"name": channel_name(ch), "is_group": isinstance(ch, discord.GroupChannel)}
+        return {"name": channel_name(ch), "is_group": isinstance(ch, discord.GroupChannel),
+                "avatar_path": await avatar_path(ch)}
 
     async def send_chats():
         chats = []
@@ -314,7 +340,8 @@ async def run_discord() -> None:
 
     @client.event
     async def on_ready():
-        log.info("Discord: вошёл как %s", client.user)
+        log.info("Discord: вошёл как %s (синхронизация прочтения: %s)",
+                 client.user, "вкл" if sync_read else "выкл")
         ready.set()
 
     @client.event
@@ -326,7 +353,39 @@ async def run_discord() -> None:
         if message.nonce is not None and pending_nonces.pop(str(message.nonce), None) is not None:
             return  # это мы отправили из AyuGram, ответ уже ушёл как "sent"
         send({"type": "message", "n": numbers.get(message.channel.id),
-              "chat": chat_info(message.channel), "msg": await to_msg(message)})
+              "chat": await chat_info(message.channel), "msg": await to_msg(message)})
+
+    async def flush_reads():
+        """Отправляет накопленные отметки о прочтении — медленно и по одной."""
+        await asyncio.sleep(READ_DELAY)
+        while read_pending:
+            if time.time() < read_state["paused_until"]:
+                read_pending.clear()
+                return
+            n, up_to = read_pending.popitem()
+            sf = known_ids.get(up_to)
+            ch = await channel_by_n(n)
+            # У групповых ЛС в discord.py-self нет get_partial_message — пропускаем
+            if not sf or not isinstance(ch, discord.DMChannel):
+                continue
+            try:
+                await ch.get_partial_message(sf).ack()
+                read_acked[n] = up_to
+            except discord.HTTPException as e:
+                if e.status == 429:
+                    read_state["paused_until"] = time.time() + READ_BAN_PAUSE
+                    read_pending.clear()
+                    log.warning("Discord ограничил запросы (429) — отметки о прочтении "
+                                "выключены на %d мин", READ_BAN_PAUSE // 60)
+                    return
+                log.warning("ack не удался: %s", e)
+            await asyncio.sleep(READ_GAP)
+
+    @client.event
+    async def on_typing(channel, user, when):
+        if not is_dm(channel) or user.id == client.user.id:
+            return
+        send({"type": "typing", "n": numbers.get(channel.id), "author_name": user.display_name})
 
     async def handle(msg: dict):
         t = msg.get("type")
@@ -349,7 +408,9 @@ async def run_discord() -> None:
                         sf = ((msg["before_id"] >> 12) << 22) | (msg["before_id"] & 0xFFF)
                     before = discord.Object(id=sf)
                 limit = min(int(msg.get("limit", 50)), 100)
-                messages = [m async for m in ch.history(limit=limit, before=before)]
+                async with history_lock:
+                    messages = [m async for m in ch.history(limit=limit, before=before)]
+                    await asyncio.sleep(HISTORY_GAP)
                 messages.reverse()  # от старых к новым
                 send({"type": "history", "n": msg["n"],
                       "messages": [await to_msg(m, download=False) for m in messages
@@ -365,18 +426,21 @@ async def run_discord() -> None:
                 pending_nonces[dc_nonce] = msg.get("nonce")
                 files = [discord.File(p) for p in msg.get("files", [])]
                 sent = await ch.send(msg.get("text") or None, files=files or None, nonce=dc_nonce)
-                lid = local_id(sent.id)
-                known_ids[lid] = sent.id
-                send({"type": "sent", "nonce": msg.get("nonce"), "id": lid,
-                      "discord_id": str(sent.id), "date": int(sent.created_at.timestamp())})
+                for f in files:
+                    f.close()
+                full = await to_msg(sent)
+                send({"type": "sent", "nonce": msg.get("nonce"), "id": full["id"],
+                      "discord_id": full["discord_id"], "date": full["date"], "msg": full})
 
             elif t == "read":
-                ch = await channel_by_n(msg["n"])
-                sf = known_ids.get(msg.get("up_to_id"))
-                # У групповых ЛС в discord.py-self нет get_partial_message —
-                # для них прочтение пока не отмечаем (лишний запрос к Discord не нужен)
-                if sf and isinstance(ch, discord.DMChannel):
-                    await ch.get_partial_message(sf).ack()
+                if not sync_read or time.time() < read_state["paused_until"]:
+                    return
+                n, up_to = msg["n"], msg.get("up_to_id") or 0
+                if up_to <= max(read_pending.get(n, 0), read_acked.get(n, 0)):
+                    return  # это уже прочитано — повторно не шлём
+                read_pending[n] = up_to
+                if read_state["task"] is None or read_state["task"].done():
+                    read_state["task"] = asyncio.create_task(flush_reads())
 
             else:
                 log.warning("Неизвестный тип сообщения от AyuGram: %s", t)
