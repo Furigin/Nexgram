@@ -4600,6 +4600,10 @@ void ApiWrap::sendFiles(
 		SendMediaType type,
 		std::shared_ptr<SendingAlbum> album,
 		SendAction action) {
+	// [Discord fork] Чат Discord: файлы уходят в бэкенд, не на сервер.
+	if (Discord::HandleSendFiles(list, action)) {
+		return;
+	}
 	const auto &ephemeral = _session->ephemeralMessages();
 	if (album && !ephemeral.isEphemeralBotReply(action.replyTo.messageId)) {
 		const auto peer = action.history->peer;

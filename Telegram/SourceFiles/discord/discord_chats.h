@@ -13,12 +13,18 @@
 
 class History;
 class HistoryItem;
+class PhotoData;
 class PeerData;
 class UserData;
 
 namespace Api {
 struct MessageToSend;
+struct SendAction;
 } // namespace Api
+
+namespace Ui {
+struct PreparedList;
+} // namespace Ui
 
 namespace Main {
 class Session;
@@ -32,6 +38,9 @@ public:
 
 	// Перехват отправки текста (из ApiWrap::sendMessage).
 	void sendText(not_null<History*> history, const QString &text);
+
+	// Перехват отправки файлов (из ApiWrap::sendFiles).
+	void sendFiles(not_null<History*> history, const Ui::PreparedList &list);
 
 	// Перехват отметки о прочтении (из Data::Histories::readInboxTill).
 	void readTill(not_null<History*> history, MsgId tillId);
@@ -47,9 +56,14 @@ private:
 	void applyHistory(int n, const QJsonArray &messages);
 	void applyNewMessage(int n, const QJsonObject &message);
 	void applySent(const QJsonObject &message);
+	void applyTyping(int n);
+	void ensureFilter();
 
 	void requestHistory(int n);
 	[[nodiscard]] not_null<UserData*> ensureUser(int n, const QString &name);
+	void applyAvatar(not_null<UserData*> user, const QString &path);
+	void applyChatInfo(int n, const QJsonObject &chat);
+	[[nodiscard]] PhotoData *makePhoto(const QString &path, TimeId date);
 	[[nodiscard]] HistoryItem *makeItem(
 		not_null<History*> history,
 		const QJsonObject &message);
@@ -70,6 +84,9 @@ private:
 // относится к Discord и уже обработано (дальше идти не нужно).
 [[nodiscard]] bool HandleSendMessage(const Api::MessageToSend &message);
 [[nodiscard]] bool HandleReadInbox(not_null<History*> history, MsgId tillId);
+[[nodiscard]] bool HandleSendFiles(
+	const Ui::PreparedList &list,
+	const Api::SendAction &action);
 
 // Подписаться на сессии (вызывается из Discord::Start()).
 void AttachToSessions();

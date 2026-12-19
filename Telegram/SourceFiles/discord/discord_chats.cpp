@@ -5,16 +5,29 @@
 #include "discord/discord_guard.h"
 #include "api/api_common.h"
 #include "base/random.h"
+#include "base/unixtime.h"
 #include "core/application.h"
 #include "data/data_session.h"
+#include "data/data_changes.h"
+#include "data/data_chat_filters.h"
+#include "data/data_send_action.h"
+#include "data/data_photo.h"
 #include "data/data_user.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
+#include "settings.h"
+#include "ui/chat/attach/attach_prepare.h"
+#include "ui/image/image_location.h"
+#include "ui/image/image_location_factory.h"
 #include "ui/text/text_entity.h"
 #include "window/notifications_manager.h"
+
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtGui/QImage>
 
 namespace Discord {
 namespace {
@@ -24,6 +37,10 @@ namespace {
 // поэтому много сразу не берём.
 constexpr auto kPreloadChats = 15;
 constexpr auto kHistoryLimit = 40;
+
+// Локальная папка (вкладка) «Discord». ID вне диапазона серверных папок
+// Telegram (2..255), поэтому с ними не пересекается. На сервер не уходит.
+constexpr auto kFilterId = FilterId(0x0D15);
 
 // Объект Chats на каждую сессию Telegram.
 base::flat_map<not_null<Main::Session*>, std::unique_ptr<Chats>> All;
@@ -56,6 +73,12 @@ Chats::Chats(not_null<Main::Session*> session) : _session(session) {
 		handle(message);
 	}, _lifetime);
 
+	// Синхронизация папок с сервером убирает «чужие» папки — возвращаем свою.
+	_session->data().chatsFilters().changed(
+	) | rpl::on_next([=] {
+		ensureFilter();
+	}, _lifetime);
+
 	// Список чатов мог прийти до входа в аккаунт — применяем сохранённый.
 	if (const auto chats = backend.lastChats()) {
 		handle(*chats);
@@ -73,15 +96,15 @@ void Chats::handle(const QJsonObject &message) {
 	} else if (type == u"message"_q) {
 		const auto chat = message.value(u"chat"_q).toObject();
 		if (!chat.isEmpty()) {
-			const auto n = message.value(u"n"_q).toInt();
-			_isGroup[n] = chat.value(u"is_group"_q).toBool();
-			ensureUser(n, chat.value(u"name"_q).toString());
+			applyChatInfo(message.value(u"n"_q).toInt(), chat);
 		}
 		applyNewMessage(
 			message.value(u"n"_q).toInt(),
 			message.value(u"msg"_q).toObject());
 	} else if (type == u"sent"_q) {
 		applySent(message);
+	} else if (type == u"typing"_q) {
+		applyTyping(message.value(u"n"_q).toInt());
 	}
 }
 
@@ -100,6 +123,45 @@ not_null<UserData*> Chats::ensureUser(int n, const QString &name) {
 	return user;
 }
 
+void Chats::applyChatInfo(int n, const QJsonObject &chat) {
+	_isGroup[n] = chat.value(u"is_group"_q).toBool();
+	const auto user = ensureUser(n, chat.value(u"name"_q).toString());
+	applyAvatar(user, chat.value(u"avatar_path"_q).toString());
+}
+
+void Chats::applyAvatar(not_null<UserData*> user, const QString &path) {
+	if (path.isEmpty()) {
+		return;
+	}
+	// ID «фото» — от пути к файлу: в имени файла бэкенд хранит ключ аватарки
+	// Discord, поэтому новая аватарка = новый путь = новый ID. Старую не трогаем.
+	const auto photoId = PhotoId(qHash(path, 0x0D15C0D) | 1ULL);
+	if (user->userpicPhotoId() == photoId) {
+		return;
+	}
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		LOG(("Discord: can't read avatar %1").arg(path));
+		return;
+	}
+	const auto bytes = file.readAll();
+	const auto image = QImage::fromData(bytes);
+	if (image.isNull()) {
+		LOG(("Discord: bad avatar image %1").arg(path));
+		return;
+	}
+	// Как UpdatePhotoLocally в настройках: картинка прямо в памяти,
+	// ничего не загружается с серверов Telegram.
+	user->setUserpic(
+		photoId,
+		ImageLocation(
+			{ .data = InMemoryLocation{ .bytes = bytes } },
+			image.width(),
+			image.height()),
+		false);
+	_session->changes().peerUpdated(user, Data::PeerUpdate::Flag::Photo);
+}
+
 void Chats::applyChats(const QJsonArray &chats) {
 	auto preloaded = 0;
 	for (const auto &value : chats) {
@@ -108,8 +170,7 @@ void Chats::applyChats(const QJsonArray &chats) {
 		if (n <= 0) {
 			continue;
 		}
-		_isGroup[n] = chat.value(u"is_group"_q).toBool();
-		ensureUser(n, chat.value(u"name"_q).toString());
+		applyChatInfo(n, chat);
 		if (preloaded++ < kPreloadChats) {
 			requestHistory(n);
 		}
@@ -151,10 +212,20 @@ HistoryItem *Chats::makeItem(
 	if (!out && group != end(_isGroup) && group->second) {
 		text = message.value(u"author_name"_q).toString() + u": "_q + text;
 	}
-	// Вложения пока показываем ссылкой на файл в кэше бэкенда.
+	const auto date = TimeId(message.value(u"date"_q).toInteger());
+
+	// Первая картинка — настоящим фото в чате, остальные вложения — ссылками.
+	auto photo = (PhotoData*)nullptr;
 	for (const auto &value : message.value(u"attachments"_q).toArray()) {
 		const auto attachment = value.toObject();
 		const auto path = attachment.value(u"path"_q).toString();
+		if (!photo
+			&& !path.isEmpty()
+			&& attachment.value(u"mime"_q).toString().startsWith(u"image/"_q)) {
+			if ((photo = makePhoto(path, date))) {
+				continue;
+			}
+		}
 		const auto url = attachment.value(u"url"_q).toString();
 		const auto link = !path.isEmpty()
 			? (u"file:///"_q + QString(path).replace('\\', '/'))
@@ -163,7 +234,7 @@ HistoryItem *Chats::makeItem(
 			+ attachment.value(u"name"_q).toString()
 			+ (link.isEmpty() ? QString() : (u" — "_q + link));
 	}
-	if (text.trimmed().isEmpty()) {
+	if (text.trimmed().isEmpty() && !photo) {
 		text = u"[пустое сообщение]"_q;
 	}
 	auto textWithEntities = TextWithEntities{ text };
@@ -174,15 +245,63 @@ HistoryItem *Chats::makeItem(
 		// HasFromId: автор — мы, а не собеседник (так устроен HistoryItem).
 		flags |= MessageFlag::Outgoing | MessageFlag::HasFromId;
 	}
+	auto fields = HistoryItemCommonFields{
+		.id = id,
+		.flags = flags,
+		.from = out ? _session->userPeerId() : history->peer->id,
+		.date = date,
+	};
+	if (photo) {
+		return history->makeMessage(
+			std::move(fields),
+			not_null<PhotoData*>(photo),
+			textWithEntities);
+	}
 	return history->makeMessage(
-		HistoryItemCommonFields{
-			.id = id,
-			.flags = flags,
-			.from = out ? _session->userPeerId() : history->peer->id,
-			.date = TimeId(message.value(u"date"_q).toInteger()),
-		},
+		std::move(fields),
 		textWithEntities,
 		MTP_messageMediaEmpty());
+}
+
+PhotoData *Chats::makePhoto(const QString &path, TimeId date) {
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		LOG(("Discord: can't read image %1").arg(path));
+		return nullptr;
+	}
+	const auto bytes = file.readAll();
+	const auto image = QImage::fromData(bytes);
+	if (image.isNull()) {
+		LOG(("Discord: bad image %1").arg(path));
+		return nullptr;
+	}
+	// Картинка целиком в памяти: превью и полный размер, ничего не грузится
+	// с серверов Telegram. ID — из диапазона Discord, access_hash — магический,
+	// так что любой запрос про это фото тоже остановит предохранитель.
+	const auto scaled = [&](int side) {
+		return Images::FromImageInMemory(
+			image.scaled(
+				side,
+				side,
+				Qt::KeepAspectRatio,
+				Qt::SmoothTransformation),
+			"JPG");
+	};
+	const auto id = PhotoId(kFakeUserBase | base::RandomValue<uint32>());
+	return _session->data().photo(
+		id,
+		kMagicAccessHash,
+		QByteArray(), // file reference
+		date,
+		0, // dc
+		false, // has stickers
+		QByteArray(), // inline thumbnail
+		scaled(90),
+		scaled(320),
+		Images::FromImageInMemory(image, "JPG", bytes),
+		ImageWithLocation(),
+		ImageWithLocation(),
+		crl::time(0));
 }
 
 void Chats::applyHistory(int n, const QJsonArray &messages) {
@@ -225,6 +344,7 @@ void Chats::applyHistory(int n, const QJsonArray &messages) {
 	history->updateChatListExistence();
 	history->updateChatListEntry();
 	LOG(("Discord: history %1 loaded, %2 messages.").arg(n).arg(items.size()));
+	ensureFilter();
 }
 
 void Chats::applyNewMessage(int n, const QJsonObject &message) {
@@ -254,11 +374,101 @@ void Chats::applySent(const QJsonObject &message) {
 			).arg(message.value(u"error"_q).toString()));
 		return;
 	}
-	applyNewMessage(pending.n, QJsonObject{
+	const auto full = message.value(u"msg"_q).toObject();
+	applyNewMessage(pending.n, !full.isEmpty() ? full : QJsonObject{
 		{ u"id"_q, message.value(u"id"_q) },
 		{ u"out"_q, true },
 		{ u"text"_q, pending.text },
 		{ u"date"_q, message.value(u"date"_q) },
+	});
+}
+
+void Chats::applyTyping(int n) {
+	if (!_historyLoaded.contains(n)) {
+		return;
+	}
+	const auto user = _session->data().user(UserId(FakeUserId(n)));
+	// Так же, как если бы «печатает…» пришло с сервера Telegram.
+	_session->data().sendActionManager().registerFor(
+		_session->data().history(user),
+		MsgId(0),
+		user,
+		MTP_sendMessageTypingAction(),
+		base::unixtime::now());
+}
+
+void Chats::ensureFilter() {
+	auto always = base::flat_set<not_null<History*>>();
+	for (const auto n : _historyLoaded) {
+		always.emplace(_session->data().history(
+			peerFromUser(UserId(FakeUserId(n)))));
+	}
+	if (always.empty()) {
+		return;
+	}
+	auto &filters = _session->data().chatsFilters();
+	const auto &list = filters.list();
+	const auto i = ranges::find(list, kFilterId, &Data::ChatFilter::id);
+	if (i != end(list) && i->always() == always) {
+		return; // папка уже есть и актуальна
+	}
+	filters.set(Data::ChatFilter(
+		kFilterId,
+		Data::ChatFilterTitle{ .text = TextWithEntities{ u"Discord"_q } },
+		u"🎮"_q, // 🎮
+		std::nullopt,
+		{},
+		std::move(always),
+		{},
+		{}));
+}
+
+void Chats::sendFiles(
+		not_null<History*> history,
+		const Ui::PreparedList &list) {
+	// Файлы без пути на диске (вставка из буфера) сохраняем во временную папку.
+	const auto tempDir = cWorkingDir() + u"tdata/discord_upload/"_q;
+	QDir().mkpath(tempDir);
+	auto paths = QJsonArray();
+	auto caption = QString();
+	for (const auto &file : list.files) {
+		if (caption.isEmpty()) {
+			caption = file.caption.text;
+		}
+		auto path = file.path;
+		if (path.isEmpty()) {
+			const auto name = file.displayName.isEmpty()
+				? u"image.png"_q
+				: file.displayName;
+			path = tempDir
+				+ QString::number(base::RandomValue<uint32>())
+				+ u"_"_q
+				+ name;
+			auto out = QFile(path);
+			if (!file.content.isEmpty()
+				&& out.open(QIODevice::WriteOnly)) {
+				out.write(file.content);
+			} else if (file.content.isEmpty() && !file.preview.isNull()) {
+				file.preview.save(path, "PNG");
+			} else {
+				LOG(("Discord: can't prepare file %1").arg(name));
+				continue;
+			}
+		}
+		paths.push_back(path);
+	}
+	if (paths.isEmpty()) {
+		return;
+	}
+	const auto n = ChannelNumber(history->peer);
+	const auto nonce = QString::number(base::RandomValue<uint64>());
+	_pending[nonce] = PendingSend{ .n = n, .text = caption };
+	Backend::Instance().send(QJsonObject{
+		{ u"type"_q, u"send"_q },
+		{ u"n"_q, n },
+		{ u"text"_q, caption },
+		{ u"files"_q, paths },
+		{ u"nonce"_q, nonce },
 	});
 }
 
@@ -299,6 +509,19 @@ bool HandleSendMessage(const Api::MessageToSend &message) {
 	}
 	if (const auto chats = Find(&history->session())) {
 		chats->sendText(history, message.textWithTags.text);
+	}
+	return true;
+}
+
+bool HandleSendFiles(
+		const Ui::PreparedList &list,
+		const Api::SendAction &action) {
+	const auto history = action.history;
+	if (!IsDiscordPeer(history->peer)) {
+		return false;
+	}
+	if (const auto chats = Find(&history->session())) {
+		chats->sendFiles(history, list);
 	}
 	return true;
 }
