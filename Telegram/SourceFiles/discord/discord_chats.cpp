@@ -71,6 +71,12 @@ void Chats::handle(const QJsonObject &message) {
 			message.value(u"n"_q).toInt(),
 			message.value(u"messages"_q).toArray());
 	} else if (type == u"message"_q) {
+		const auto chat = message.value(u"chat"_q).toObject();
+		if (!chat.isEmpty()) {
+			const auto n = message.value(u"n"_q).toInt();
+			_isGroup[n] = chat.value(u"is_group"_q).toBool();
+			ensureUser(n, chat.value(u"name"_q).toString());
+		}
 		applyNewMessage(
 			message.value(u"n"_q).toInt(),
 			message.value(u"msg"_q).toObject());
@@ -149,11 +155,13 @@ HistoryItem *Chats::makeItem(
 	for (const auto &value : message.value(u"attachments"_q).toArray()) {
 		const auto attachment = value.toObject();
 		const auto path = attachment.value(u"path"_q).toString();
+		const auto url = attachment.value(u"url"_q).toString();
+		const auto link = !path.isEmpty()
+			? (u"file:///"_q + QString(path).replace('\\', '/'))
+			: url;
 		text += u"\n\U0001F4CE "_q
 			+ attachment.value(u"name"_q).toString()
-			+ (path.isEmpty()
-				? QString()
-				: (u" — file:///"_q + QString(path).replace('\\', '/')));
+			+ (link.isEmpty() ? QString() : (u" — "_q + link));
 	}
 	if (text.trimmed().isEmpty()) {
 		text = u"[пустое сообщение]"_q;

@@ -2293,8 +2293,11 @@ void Instance::sendRequest(
 	// не уходит на сервер. Отвечаем той же ошибкой, что вернул бы сервер для
 	// несуществующего собеседника (код 400, не «временная» — без повторов).
 	if (request && Discord::ContainsFakePeer(*request)) {
-		LOG(("Discord Guard: blocked request %1 with a fake peer."
-			).arg(requestId));
+		const auto &words = *request;
+		const auto body = SerializedRequest::kMessageBodyPosition;
+		LOG(("Discord Guard: blocked request %1 (constructor 0x%2) with a fake peer."
+			).arg(requestId
+			).arg((words.size() > body) ? uint32(words[body]) : 0, 8, 16, QChar('0')));
 		if (const auto fail = callbacks.fail) {
 			crl::on_main(this, [=] {
 				fail(
