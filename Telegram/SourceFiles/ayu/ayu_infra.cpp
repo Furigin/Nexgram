@@ -14,6 +14,7 @@
 #include "ayu/ayu_settings.h"
 #include "ayu/ayu_ui_settings.h"
 #include "ayu/ayu_worker.h"
+#include "discord/discord_backend.h" // [Discord fork]
 #include "lang/lang_instance.h"
 #include "ui/chat/chat_style_radius.h"
 
@@ -61,6 +62,11 @@ void InitTranslator() {
 	Ayu::Translator::TranslateManager::init();
 }
 
+void InitDiscord() {
+	// [Discord fork] Python-бэкенд Discord (если есть discord.json).
+	Discord::Start();
+}
+
 void InitIcon() {
 #ifdef Q_OS_WIN
 	AyuAssets::loadAppIco();
@@ -78,6 +84,7 @@ void init() {
 	InitWorker();
 	InitRCManager();
 	InitTranslator();
+	InitDiscord();
 }
 
 } // namespace AyuInfra

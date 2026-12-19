@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/network_reachability.h"
 #include "test/test_rpc_retry.h"
+#include "discord/discord_guard.h" // [Discord fork]
 
 namespace MTP {
 namespace {
@@ -2288,6 +2289,23 @@ void Instance::sendRequest(
 		crl::time msCanWait,
 		bool needsLayer,
 		mtpRequestId afterRequestId) {
+	// [Discord fork] Предохранитель: запрос с фейковым Discord-собеседником
+	// не уходит на сервер. Отвечаем той же ошибкой, что вернул бы сервер для
+	// несуществующего собеседника (код 400, не «временная» — без повторов).
+	if (request && Discord::ContainsFakePeer(*request)) {
+		LOG(("Discord Guard: blocked request %1 with a fake peer."
+			).arg(requestId));
+		if (const auto fail = callbacks.fail) {
+			crl::on_main(this, [=] {
+				fail(
+					Error(MTP_rpc_error(
+						MTP_int(400),
+						MTP_string("PEER_ID_INVALID"))),
+					Response{ .requestId = requestId });
+			});
+		}
+		return;
+	}
 	return _private->sendRequest(
 		requestId,
 		std::move(request),
