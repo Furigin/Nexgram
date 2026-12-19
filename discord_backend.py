@@ -236,18 +236,25 @@ async def run_discord() -> None:
             log.warning("Аватарка не скачалась: %s", e)
             return None
 
-    async def to_msg(message) -> dict:
-        """Сообщение Discord -> формат протокола. Вложения скачиваются в кэш."""
+    async def to_msg(message, download: bool = True) -> dict:
+        """
+        Сообщение Discord -> формат протокола.
+        download=True: вложения скачиваются в кэш (для новых сообщений).
+        download=False: только ссылка (для истории, чтобы не качать сотни файлов).
+        """
         attachments = []
         for att in message.attachments:
+            item = {"name": att.filename, "url": att.url,
+                    "mime": att.content_type or "", "size": att.size}
             path = CACHE_DIR / f"{message.id}_{att.filename}"
             try:
-                if not path.exists():
+                if download and not path.exists():
                     path.write_bytes(await att.read())
-                attachments.append({"path": str(path), "name": att.filename,
-                                    "mime": att.content_type or "", "size": att.size})
+                if path.exists():
+                    item["path"] = str(path)
             except Exception as e:
                 log.warning("Вложение %s не скачалось: %s", att.filename, e)
+            attachments.append(item)
         text = message.content
         if message.stickers:
             text += "".join(f"\n[стикер: {s.name}]" for s in message.stickers)
@@ -266,9 +273,24 @@ async def run_discord() -> None:
             "reply_to": local_id(reply) if reply else None,
         }
 
-    def channel_by_n(n: int):
+    async def channel_by_n(n: int):
+        """Канал по номеру. Старых ЛС может не быть в памяти — тогда догружаем."""
         cid = numbers.channel(n)
-        return client.get_channel(int(cid)) if cid else None
+        if not cid:
+            return None
+        ch = client.get_channel(int(cid))
+        if ch is None:
+            try:
+                ch = await client.fetch_channel(int(cid))
+            except Exception as e:
+                log.warning("Канал %s не найден: %s", cid, e)
+                return None
+        return ch
+
+    def chat_info(ch) -> dict:
+        """Имя и тип чата — шлём вместе с сообщением, чтобы AyuGram мог
+        создать чат с собеседником, которого не было в стартовом списке."""
+        return {"name": channel_name(ch), "is_group": isinstance(ch, discord.GroupChannel)}
 
     async def send_chats():
         chats = []
@@ -303,7 +325,8 @@ async def run_discord() -> None:
             return
         if message.nonce is not None and pending_nonces.pop(str(message.nonce), None) is not None:
             return  # это мы отправили из AyuGram, ответ уже ушёл как "sent"
-        send({"type": "message", "n": numbers.get(message.channel.id), "msg": await to_msg(message)})
+        send({"type": "message", "n": numbers.get(message.channel.id),
+              "chat": chat_info(message.channel), "msg": await to_msg(message)})
 
     async def handle(msg: dict):
         t = msg.get("type")
@@ -315,7 +338,7 @@ async def run_discord() -> None:
                 await send_chats()
 
             elif t == "history":
-                ch = channel_by_n(msg["n"])
+                ch = await channel_by_n(msg["n"])
                 if ch is None:
                     send({"type": "history", "n": msg["n"], "messages": []})
                     return
@@ -329,11 +352,11 @@ async def run_discord() -> None:
                 messages = [m async for m in ch.history(limit=limit, before=before)]
                 messages.reverse()  # от старых к новым
                 send({"type": "history", "n": msg["n"],
-                      "messages": [await to_msg(m) for m in messages
+                      "messages": [await to_msg(m, download=False) for m in messages
                                    if m.type in (discord.MessageType.default, discord.MessageType.reply)]})
 
             elif t == "send":
-                ch = channel_by_n(msg["n"])
+                ch = await channel_by_n(msg["n"])
                 if ch is None:
                     send({"type": "sent", "nonce": msg.get("nonce"), "error": "no_channel"})
                     return
@@ -348,7 +371,7 @@ async def run_discord() -> None:
                       "discord_id": str(sent.id), "date": int(sent.created_at.timestamp())})
 
             elif t == "read":
-                ch = channel_by_n(msg["n"])
+                ch = await channel_by_n(msg["n"])
                 sf = known_ids.get(msg.get("up_to_id"))
                 # У групповых ЛС в discord.py-self нет get_partial_message —
                 # для них прочтение пока не отмечаем (лишний запрос к Discord не нужен)
