@@ -153,6 +153,8 @@ set(ayugram_files
         ayu/ayu_infra.h
         discord/discord_backend.cpp
         discord/discord_backend.h
+        discord/discord_chats.cpp
+        discord/discord_chats.h
         discord/discord_guard.h
         ayu/utils/ayu_mapper.cpp
         ayu/utils/ayu_mapper.h

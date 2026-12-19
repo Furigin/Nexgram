@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "apiwrap.h"
 
+#include "discord/discord_chats.h" // [Discord fork]
+
 #include "api/api_attached_stickers.h"
 #include "api/api_authorizations.h"
 #include "api/api_blocked_peers.h"
@@ -5021,6 +5023,13 @@ void ApiWrap::sendMessage(
 		std::optional<MsgId> localMessageId,
 		Fn<void(bool)> finished,
 		bool commandOnly) {
+	// [Discord fork] Чат Discord: текст уходит в бэкенд, не на сервер.
+	if (Discord::HandleSendMessage(message)) {
+		if (finished) {
+			finished(true);
+		}
+		return;
+	}
 	applyGhostScheduling(message.action, message.textWithTags.text);
 	const auto clearReplyTo = prependPseudoReply(message);
 

@@ -39,6 +39,10 @@ public:
 	// Бэкенд готов (пришёл "ready") — с этого момента можно слать запросы.
 	[[nodiscard]] rpl::producer<bool> readyValue() const;
 
+	// Последний присланный список чатов. Он может прийти раньше, чем
+	// пользователь войдёт в аккаунт, поэтому запоминаем его.
+	[[nodiscard]] std::optional<QJsonObject> lastChats() const;
+
 private:
 	explicit Backend(QObject *parent);
 	~Backend();
@@ -53,6 +57,7 @@ private:
 	QByteArray _stderrBuffer;
 	rpl::event_stream<QJsonObject> _messages;
 	rpl::variable<bool> _ready = false;
+	std::optional<QJsonObject> _lastChats;
 
 };
 

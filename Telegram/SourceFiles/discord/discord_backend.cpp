@@ -1,6 +1,7 @@
 // Discord-чаты в AyuGram (форк). См. discord_backend.h.
 #include "discord/discord_backend.h"
 
+#include "discord/discord_chats.h"
 #include "discord/discord_guard.h"
 
 #include "settings.h" // cWorkingDir()
@@ -137,6 +138,10 @@ rpl::producer<bool> Backend::readyValue() const {
 	return _ready.value();
 }
 
+std::optional<QJsonObject> Backend::lastChats() const {
+	return _lastChats;
+}
+
 void Backend::readStdout() {
 	_stdoutBuffer.append(_process->readAllStandardOutput());
 	auto start = 0;
@@ -191,6 +196,8 @@ void Backend::handleLine(const QByteArray &line) {
 				).arg(kProtocolVersion));
 		}
 		_ready = true;
+	} else if (type == u"chats"_q) {
+		_lastChats = message;
 	}
 	_messages.fire_copy(message);
 }
@@ -200,6 +207,7 @@ void Backend::processFinished(int exitCode, QProcess::ExitStatus status) {
 		).arg(exitCode
 		).arg(status == QProcess::NormalExit ? "normal" : "crashed"));
 	_ready = false;
+	_lastChats = std::nullopt;
 }
 
 // Самопроверка предохранителя: настоящий сериализованный запрос с фейковым
@@ -222,6 +230,7 @@ void SelfTestGuard() {
 void Start() {
 	SelfTestGuard();
 	Backend::Instance().start();
+	AttachToSessions();
 }
 
 } // namespace Discord

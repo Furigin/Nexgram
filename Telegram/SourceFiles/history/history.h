@@ -62,6 +62,8 @@ enum class NewAddType : uchar {
 	StreamedDraftFinish,
 };
 
+namespace Discord { class Chats; } // [Discord fork]
+
 class History final : public Data::Thread {
 public:
 	using Element = HistoryView::Element;
@@ -531,6 +533,7 @@ public:
 
 private:
 	friend class HistoryBlock;
+	friend class Discord::Chats; // [Discord fork]
 	friend class HistoryTopMessageHint;
 
 	enum class Flag : ushort {
