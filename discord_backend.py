@@ -28,12 +28,33 @@ from dotenv import load_dotenv
 
 PROTOCOL_VERSION = 1
 
-BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
+# Папка программы: у собранного exe (PyInstaller) — где лежит exe, у скрипта — где скрипт.
+BASE_DIR = (Path(sys.executable).parent if getattr(sys, "frozen", False)
+            else Path(__file__).resolve().parent)
+
+
+def _data_dir_from_args() -> Path:
+    """--data <папка>: Nexgram передаёт tdata/discord. Без аргумента — ./data."""
+    if "--data" in sys.argv:
+        i = sys.argv.index("--data")
+        if i + 1 < len(sys.argv):
+            return Path(sys.argv[i + 1])
+    return BASE_DIR / "data"
+
+
+DATA_DIR = _data_dir_from_args()
 CACHE_DIR = DATA_DIR / "cache"          # аватарки и вложения
 CHANNELS_FILE = DATA_DIR / "channels.json"
-DATA_DIR.mkdir(exist_ok=True)
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 CACHE_DIR.mkdir(exist_ok=True)
+
+# Переезд со старого места (./data рядом со скриптом): нумерация чатов и токен,
+# чтобы чаты в Nexgram не задвоились и не пришлось входить заново.
+_OLD_DATA = BASE_DIR / "data"
+if _OLD_DATA.resolve() != DATA_DIR.resolve():
+    for _name in ("channels.json", "discord_token.bin"):
+        if (_OLD_DATA / _name).exists() and not (DATA_DIR / _name).exists():
+            (DATA_DIR / _name).write_bytes((_OLD_DATA / _name).read_bytes())
 
 # --- stdout забираем себе, чтобы никакой print() из библиотек не сломал протокол ---
 _proto_out = sys.stdout.buffer
@@ -220,15 +241,12 @@ async def run_fake() -> None:
 
 # --- Настоящий Discord ----------------------------------------------------------------
 
-async def run_discord() -> None:
+async def run_client(token: str, attach) -> None:
+    """
+    Работа с Discord под токеном. attach(handle, client) регистрирует
+    обработчик команд от AyuGram и сам клиент (нужен для выхода).
+    """
     import discord  # импорт здесь, чтобы тестовый режим работал и без библиотеки
-
-    load_dotenv(BASE_DIR / ".env")
-    token = os.getenv("DISCORD_TOKEN", "").strip()
-    if not token:
-        log.error("В .env нет DISCORD_TOKEN")
-        send({"type": "error", "error": "no_token"})
-        return
 
     numbers = ChannelNumbers(CHANNELS_FILE)
     client = discord.Client()
@@ -412,6 +430,7 @@ async def run_discord() -> None:
     async def on_ready():
         log.info("Discord: вошёл как %s (синхронизация прочтения: %s)",
                  client.user, "вкл" if sync_read else "выкл")
+        send({"type": "account", "state": "logged_in", "name": client.user.display_name})
         ready.set()
 
     @client.event
@@ -612,9 +631,117 @@ async def run_discord() -> None:
             if t == "send":
                 send({"type": "sent", "nonce": msg.get("nonce"), "error": str(e)})
 
-    loop = asyncio.get_running_loop()
-    start_stdin_reader(loop, handle)
+    attach(handle, client)
     await client.start(token)
+
+
+async def run_discord() -> None:
+    """
+    Аккаунт Discord: вход по QR или по вставленному токену, выход.
+    Пока не вошли — живём в состоянии «не вошёл» и ждём команду от AyuGram.
+    """
+    import discord
+    from discord_login import LoginError, TokenStore, qr_login
+
+    store = TokenStore(DATA_DIR / "discord_token.bin")
+
+    # Токен из .env (старый способ) переносим в зашифрованное хранилище.
+    load_dotenv(BASE_DIR / ".env")
+    env_token = os.getenv("DISCORD_TOKEN", "").strip()
+    if env_token and not store.load():
+        store.save(env_token)
+        log.warning("Токен из .env перенесён в зашифрованное хранилище — "
+                    "строку DISCORD_TOKEN из .env можно удалить")
+
+    state = {"handler": None, "client": None, "hello": False,
+             "client_task": None, "login_task": None, "account": "logged_out"}
+
+    def set_account(value: str, name: str | None = None):
+        state["account"] = value
+        send({"type": "account", "state": value, **({"name": name} if name else {})})
+
+    def attach(handle, client):
+        state["handler"], state["client"] = handle, client
+        if state["hello"]:  # AyuGram поздоровался раньше, чем мы вошли
+            asyncio.create_task(handle({"type": "hello"}))
+
+    def start_client(token: str):
+        async def runner():
+            set_account("connecting")
+            try:
+                await run_client(token, attach)
+            except discord.LoginFailure:
+                store.clear()
+                send({"type": "login_error", "error": "bad_token"})
+            except Exception as e:
+                log.exception("Discord-клиент упал: %s", e)
+                send({"type": "login_error", "error": "connection"})
+            finally:
+                state["handler"] = state["client"] = None
+                set_account("logged_out")
+        state["client_task"] = asyncio.create_task(runner())
+
+    async def stop_client():
+        if state["client"] is not None:
+            await state["client"].close()
+        if state["client_task"] is not None:
+            await asyncio.gather(state["client_task"], return_exceptions=True)
+
+    async def do_qr_login():
+        try:
+            token = await qr_login(
+                on_qr=lambda url: send({"type": "login_qr", "url": url}),
+                on_scanned=lambda name: send({"type": "login_scanned", "name": name}))
+        except LoginError as e:
+            send({"type": "login_error", "error": str(e)})
+            return
+        except asyncio.CancelledError:
+            return
+        except Exception as e:
+            log.exception("QR-вход не удался: %s", e)
+            send({"type": "login_error", "error": "connection"})
+            return
+        store.save(token)
+        start_client(token)
+
+    async def dispatch(msg: dict):
+        t = msg.get("type")
+        if t == "hello":
+            state["hello"] = True
+        if t == "account":
+            send({"type": "account", "state": state["account"]})
+        elif t == "login_qr":
+            if state["login_task"] and not state["login_task"].done():
+                state["login_task"].cancel()
+            state["login_task"] = asyncio.create_task(do_qr_login())
+        elif t == "login_cancel":
+            if state["login_task"]:
+                state["login_task"].cancel()
+        elif t == "login_token":
+            token = (msg.get("token") or "").strip().strip('"')
+            if token:
+                await stop_client()
+                store.save(token)
+                start_client(token)
+        elif t == "logout":
+            # Забываем токен на этом компе. Сам вход в аккаунт Discord
+            # остаётся в списке устройств — его можно завершить в настройках Discord.
+            await stop_client()
+            store.clear()
+            set_account("logged_out")
+        elif state["handler"] is not None:
+            await state["handler"](msg)
+        elif t == "hello":
+            set_account(state["account"])
+
+    loop = asyncio.get_running_loop()
+    start_stdin_reader(loop, dispatch)
+    token = store.load()
+    if token:
+        start_client(token)
+    else:
+        log.info("Discord: не выполнен вход — ждём входа из AyuGram")
+    await asyncio.Event().wait()
 
 
 def main():

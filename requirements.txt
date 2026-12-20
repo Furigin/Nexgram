@@ -1,3 +1,4 @@
 telethon>=1.46
 discord.py-self>=2.1
 python-dotenv>=1.0
+cryptography>=44
