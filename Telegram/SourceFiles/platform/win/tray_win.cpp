@@ -118,10 +118,22 @@ bool DarkTasbarValueValid/* = false*/;
 	static auto ScaledLogoDark = base::flat_map<int, QImage>();
 	static auto ScaledLogoLight = base::flat_map<int, QImage>();
 
-	static auto lastUsedIcon = AyuAssets::currentAppLogoName();
+	// [Nexgram] Своя иконка: всегда цветная (без монохромной замены), а ключ
+	// кэша включает время изменения картинки — иначе смена картинки не видна.
+	const auto customIcon = (AyuSettings::getInstance().appIcon()
+		== AyuAssets::CUSTOM_ICON);
+	if (customIcon) {
+		monochrome = false;
+	}
+	const auto iconKey = AyuAssets::currentAppLogoName()
+		+ (customIcon
+			? QString::number(QFileInfo(AyuAssets::customIconPath())
+				.lastModified().toMSecsSinceEpoch())
+			: QString());
+	static auto lastUsedIcon = iconKey;
 
-	if (lastUsedIcon != AyuAssets::currentAppLogoName()) {
-		lastUsedIcon = AyuAssets::currentAppLogoName();
+	if (lastUsedIcon != iconKey) {
+		lastUsedIcon = iconKey;
 		ScaledLogo = base::flat_map<int, QImage>();
 		ScaledLogoNoMargin = base::flat_map<int, QImage>();
 		ScaledLogoDark = base::flat_map<int, QImage>();

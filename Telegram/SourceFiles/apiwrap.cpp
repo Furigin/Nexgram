@@ -4535,6 +4535,10 @@ void ApiWrap::sendVoiceMessage(
 		bool video,
 		std::shared_ptr<Media::Encode::VideoSource> videoSource,
 		const SendAction &action) {
+	// [Discord fork] Голосовое в Discord-чат — файлом через бэкенд.
+	if (Discord::HandleSendVoice(result, action)) {
+		return;
+	}
 	auto scheduledAction = action;
 	applyGhostScheduling(scheduledAction, QString(), 17);
 	const auto caption = TextWithTags();

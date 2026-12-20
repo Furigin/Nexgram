@@ -55,6 +55,15 @@ public:
 		not_null<DocumentData*> document,
 		MsgId replyTo);
 
+	// Перехват отправки голосового (из ApiWrap::sendVoiceMessage).
+	void sendVoice(
+		not_null<History*> history,
+		const QByteArray &ogg,
+		MsgId replyTo);
+
+	// Догрузка старой истории при прокрутке вверх (из HistoryWidget).
+	void loadOlder(not_null<History*> history);
+
 	// Перехват «печатает…» (из Api::SendProgressManager).
 	void sendTyping(not_null<History*> history);
 
@@ -86,7 +95,8 @@ private:
 		not_null<History*> history,
 		const QString &text,
 		const QJsonArray &files,
-		MsgId replyTo);
+		MsgId replyTo,
+		bool voice = false);
 	[[nodiscard]] QString tempUploadPath(const QString &name) const;
 	void ensureFilter();
 
@@ -95,6 +105,9 @@ private:
 	void applyAvatar(not_null<UserData*> user, const QString &path);
 	void applyChatInfo(int n, const QJsonObject &chat);
 	[[nodiscard]] PhotoData *makePhoto(const QString &path, TimeId date);
+	[[nodiscard]] DocumentData *makeDocument(
+		const QJsonObject &attachment,
+		TimeId date);
 	[[nodiscard]] HistoryItem *makeItem(
 		not_null<History*> history,
 		const QJsonObject &message);
@@ -103,6 +116,7 @@ private:
 	base::flat_map<int, bool> _isGroup;          // n -> групповое ЛС
 	base::flat_set<int> _historyLoaded;          // история уже в AyuGram
 	base::flat_set<int> _historyRequested;       // запросили, ждём ответа
+	base::flat_set<int> _olderRequested;         // ждём старые сообщения
 	base::flat_map<QString, PendingSend> _pending; // nonce -> отправка
 	base::flat_map<int, MsgId> _readSent;          // n -> до чего отметили прочтение
 	rpl::lifetime _lifetime;
@@ -123,6 +137,10 @@ private:
 	const Api::MessageToSend &message,
 	not_null<DocumentData*> document);
 [[nodiscard]] bool HandleSendTyping(not_null<History*> history);
+[[nodiscard]] bool HandleSendVoice(
+	const QByteArray &ogg,
+	const Api::SendAction &action);
+[[nodiscard]] bool HandleLoadOlder(not_null<History*> history);
 [[nodiscard]] bool HandleEditMessage(
 	not_null<HistoryItem*> item,
 	const QString &text);

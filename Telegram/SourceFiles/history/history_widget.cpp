@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_widget.h"
+#include "discord/discord_chats.h" // [Discord fork]
 
 #include "api/api_bot.h"
 #include "api/api_chat_participants.h"
@@ -5343,6 +5344,10 @@ void HistoryWidget::checkActivation() {
 }
 
 void HistoryWidget::firstLoadMessages() {
+	// [Discord fork] Историю Discord-чата грузит бэкенд, не сервер.
+	if (_history && Discord::IsDiscordPeer(_history->peer)) {
+		return;
+	}
 	if (!_history || _firstLoadRequest) {
 		return;
 	}
@@ -5428,6 +5433,10 @@ void HistoryWidget::loadMessages() {
 			|| (!_migrated->isEmpty() && !_migrated->loadedAtBottom()));
 	const auto from = loadMigrated ? _migrated : _history;
 	if (from->loadedAtTop()) {
+		return;
+	}
+	// [Discord fork] Старые сообщения Discord-чата — из бэкенда.
+	if (Discord::HandleLoadOlder(from)) {
 		return;
 	}
 

@@ -7,6 +7,7 @@
 #include "base/random.h"
 #include "base/unixtime.h"
 #include "core/application.h"
+#include "core/file_location.h"
 #include "data/data_session.h"
 #include "data/data_changes.h"
 #include "data/data_document.h"
@@ -30,6 +31,7 @@
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtGui/QImage>
 
 namespace Discord {
@@ -38,7 +40,7 @@ namespace {
 // Сколько чатов подгружать сразу после запуска (остальные появятся,
 // когда в них придёт новое сообщение). Каждый чат — запрос к Discord,
 // поэтому много сразу не берём.
-constexpr auto kPreloadChats = 15;
+constexpr auto kPreloadChats = 50; // бэкенд отдаёт их по одному с паузой
 constexpr auto kHistoryLimit = 40;
 
 // Локальная папка (вкладка) «Discord». ID вне диапазона серверных папок
@@ -240,15 +242,26 @@ HistoryItem *Chats::makeItem(
 	}
 	const auto date = TimeId(message.value(u"date"_q).toInteger());
 
-	// Первая картинка — настоящим фото в чате, остальные вложения — ссылками.
+	// Первое скачанное вложение — настоящим медиа (фото, голосовое, видео,
+	// файл), остальные — ссылками. В Telegram у сообщения одно медиа.
 	auto photo = (PhotoData*)nullptr;
+	auto document = (DocumentData*)nullptr;
 	for (const auto &value : message.value(u"attachments"_q).toArray()) {
 		const auto attachment = value.toObject();
 		const auto path = attachment.value(u"path"_q).toString();
-		if (!photo
-			&& !path.isEmpty()
-			&& attachment.value(u"mime"_q).toString().startsWith(u"image/"_q)) {
-			if ((photo = makePhoto(path, date))) {
+		if (!photo && !document && !path.isEmpty()) {
+			const auto kind = attachment.value(u"kind"_q).toString();
+			const auto image = (kind == u"image"_q)
+				|| (kind.isEmpty()
+					&& attachment.value(u"mime"_q).toString().startsWith(
+						u"image/"_q));
+			if (image) {
+				photo = makePhoto(path, date);
+			}
+			if (!photo) {
+				document = makeDocument(attachment, date);
+			}
+			if (photo || document) {
 				continue;
 			}
 		}
@@ -260,7 +273,7 @@ HistoryItem *Chats::makeItem(
 			+ attachment.value(u"name"_q).toString()
 			+ (link.isEmpty() ? QString() : (u" — "_q + link));
 	}
-	if (text.trimmed().isEmpty() && !photo) {
+	if (text.trimmed().isEmpty() && !photo && !document) {
 		text = u"[пустое сообщение]"_q;
 	}
 	auto textWithEntities = TextWithEntities{ text };
@@ -292,12 +305,86 @@ HistoryItem *Chats::makeItem(
 			std::move(fields),
 			not_null<PhotoData*>(photo),
 			textWithEntities)
+		: document
+		? history->makeMessage(
+			std::move(fields),
+			not_null<DocumentData*>(document),
+			textWithEntities)
 		: history->makeMessage(
 			std::move(fields),
 			textWithEntities,
 			MTP_messageMediaEmpty());
 	applyReactions(item, message.value(u"reactions"_q).toArray());
 	return item;
+}
+
+DocumentData *Chats::makeDocument(
+		const QJsonObject &attachment,
+		TimeId date) {
+	const auto path = attachment.value(u"path"_q).toString();
+	const auto info = QFileInfo(path);
+	if (!info.exists()) {
+		return nullptr;
+	}
+	const auto name = attachment.value(u"name"_q).toString();
+	const auto kind = attachment.value(u"kind"_q).toString();
+	auto mime = attachment.value(u"mime"_q).toString();
+	auto attributes = QVector<MTPDocumentAttribute>();
+	attributes.push_back(MTP_documentAttributeFilename(MTP_string(name)));
+
+	if (kind == u"voice"_q) {
+		// Волна Discord: до 256 значений 0..255. В Telegram: ~100 значений 0..31.
+		const auto source = attachment.value(u"waveform"_q).toArray();
+		auto waveform = VoiceWaveform();
+		constexpr auto kSamples = 100;
+		if (!source.isEmpty()) {
+			waveform.reserve(kSamples);
+			for (auto i = 0; i != kSamples; ++i) {
+				const auto j = i * source.size() / kSamples;
+				waveform.push_back(char(source[j].toInt() * 31 / 255));
+			}
+		}
+		using Flag = MTPDdocumentAttributeAudio::Flag;
+		attributes.push_back(MTP_documentAttributeAudio(
+			MTP_flags(Flag::f_voice
+				| (waveform.isEmpty() ? Flag(0) : Flag::f_waveform)),
+			MTP_int(attachment.value(u"duration"_q).toInt()),
+			MTPstring(),
+			MTPstring(),
+			MTP_bytes(documentWaveformEncode5bit(waveform))));
+		if (mime.isEmpty()) {
+			mime = u"audio/ogg"_q;
+		}
+	} else if (kind == u"video"_q) {
+		// Размеры и длительность неизвестны — Telegram покажет видео
+		// и определит их при воспроизведении локального файла.
+		attributes.push_back(MTP_documentAttributeVideo(
+			MTP_flags(MTPDdocumentAttributeVideo::Flag::f_supports_streaming),
+			MTP_double(0.),
+			MTP_int(0),
+			MTP_int(0),
+			MTPint(),
+			MTPdouble(),
+			MTPstring()));
+	}
+	// ID из диапазона Discord + магический access_hash: предохранитель
+	// не пустит запросы про этот документ на серверы Telegram.
+	const auto document = _session->data().document(
+		DocumentId(kFakeUserBase | base::RandomValue<uint32>()),
+		kMagicAccessHash,
+		QByteArray(), // file reference
+		date,
+		attributes,
+		mime.isEmpty() ? u"application/octet-stream"_q : mime,
+		InlineImageLocation(),
+		ImageWithLocation(),
+		ImageWithLocation(),
+		false, // premium sticker
+		0, // dc
+		info.size());
+	// Файл уже лежит на диске (скачан бэкендом) — Telegram берёт его отсюда.
+	document->setLocation(Core::FileLocation(path));
+	return document;
 }
 
 PhotoData *Chats::makePhoto(const QString &path, TimeId date) {
@@ -346,6 +433,24 @@ void Chats::applyHistory(int n, const QJsonArray &messages) {
 	const auto user = ensureUser(n, QString());
 	const auto history = _session->data().history(user);
 
+	if (_olderRequested.remove(n) && _historyLoaded.contains(n)) {
+		// Догрузка при прокрутке вверх: добавляем блок сверху.
+		auto older = std::vector<not_null<HistoryItem*>>();
+		for (const auto &value : messages) {
+			if (const auto item = makeItem(history, value.toObject())) {
+				older.push_back(item);
+			}
+		}
+		if (!older.empty()) {
+			history->addCreatedOlderSlice(older);
+		}
+		if (messages.size() < kHistoryLimit) {
+			history->_loadedAtTop = true; // дальше вверх ничего нет
+		}
+		_session->data().notifyHistoryChangeDelayed(history);
+		LOG(("Discord: history %1, %2 older messages.").arg(n).arg(older.size()));
+		return;
+	}
 	if (_historyLoaded.contains(n)) {
 		// История уже есть — это догрузка, добавляем как новые.
 		for (const auto &value : messages) {
@@ -368,7 +473,9 @@ void Chats::applyHistory(int n, const QJsonArray &messages) {
 
 	// Историю целиком отдаём Telegram как «загруженную с сервера»:
 	// сверху и снизу больше нечего догружать — значит, никаких запросов.
-	history->_loadedAtTop = true;
+	// Пришло меньше лимита — это вся переписка, вверх грузить нечего.
+	// Иначе при прокрутке вверх догрузим через HistoryWidget -> loadOlder.
+	history->_loadedAtTop = (messages.size() < kHistoryLimit);
 	history->_loadedAtBottom = true;
 	history->clearFolder(); // основной список чатов
 	history->addCreatedOlderSlice(items);
@@ -470,7 +577,8 @@ void Chats::sendToBackend(
 		not_null<History*> history,
 		const QString &text,
 		const QJsonArray &files,
-		MsgId replyTo) {
+		MsgId replyTo,
+		bool voice) {
 	if (text.trimmed().isEmpty() && files.isEmpty()) {
 		return;
 	}
@@ -488,6 +596,9 @@ void Chats::sendToBackend(
 	}
 	if (replyTo) {
 		request.insert(u"reply_to"_q, replyTo.bare);
+	}
+	if (voice) {
+		request.insert(u"voice"_q, true);
 	}
 	Backend::Instance().send(request);
 }
@@ -566,6 +677,37 @@ void Chats::sendDocument(
 		out.write(bytes);
 	}
 	sendToBackend(history, QString(), QJsonArray{ path }, replyTo);
+}
+
+void Chats::sendVoice(
+		not_null<History*> history,
+		const QByteArray &ogg,
+		MsgId replyTo) {
+	const auto path = tempUploadPath(u"voice-message.ogg"_q);
+	auto out = QFile(path);
+	if (!out.open(QIODevice::WriteOnly)) {
+		LOG(("Discord: can't write voice %1").arg(path));
+		return;
+	}
+	out.write(ogg);
+	out.close();
+	sendToBackend(history, QString(), QJsonArray{ path }, replyTo, true);
+}
+
+void Chats::loadOlder(not_null<History*> history) {
+	const auto n = ChannelNumber(history->peer);
+	if (!_historyLoaded.contains(n)
+		|| _olderRequested.contains(n)
+		|| history->loadedAtTop()) {
+		return;
+	}
+	_olderRequested.emplace(n);
+	Backend::Instance().send(QJsonObject{
+		{ u"type"_q, u"history"_q },
+		{ u"n"_q, n },
+		{ u"limit"_q, kHistoryLimit },
+		{ u"before_id"_q, history->minMsgId().bare },
+	});
 }
 
 void Chats::sendTyping(not_null<History*> history) {
@@ -749,6 +891,27 @@ bool HandleSendReactions(not_null<HistoryItem*> item) {
 	}
 	if (const auto chats = Find(&item->history()->session())) {
 		chats->sendReactions(item);
+	}
+	return true;
+}
+
+bool HandleSendVoice(const QByteArray &ogg, const Api::SendAction &action) {
+	const auto history = action.history;
+	if (!IsDiscordPeer(history->peer)) {
+		return false;
+	}
+	if (const auto chats = Find(&history->session())) {
+		chats->sendVoice(history, ogg, ReplyToIn(history, action));
+	}
+	return true;
+}
+
+bool HandleLoadOlder(not_null<History*> history) {
+	if (!IsDiscordPeer(history->peer)) {
+		return false;
+	}
+	if (const auto chats = Find(&history->session())) {
+		chats->loadOlder(history);
 	}
 	return true;
 }

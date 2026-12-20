@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "platform/win/windows_toast_activator.h"
 #include "base/platform/win/base_windows_winrt.h"
 #include "core/launcher.h"
+#include "ayu/ui/ayu_logo.h" // [Nexgram]
 
 #include <propvarutil.h>
 #include <propkey.h>
@@ -26,9 +27,9 @@ const PROPERTYKEY pkey_AppUserModel_StartPinOption = { { 0x9F4C2855, 0x9F79, 0x4
 const PROPERTYKEY pkey_AppUserModel_ToastActivator = { { 0x9F4C2855, 0x9F79, 0x4B39, { 0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3 } }, 26 };
 
 #ifdef OS_WIN_STORE
-const WCHAR AppUserModelIdBase[] = L"AyuGram.AyuGramDesktop.Store";
+const WCHAR AppUserModelIdBase[] = L"Nexgram.NexgramDesktop.Store"; // [Nexgram]
 #else // OS_WIN_STORE
-const WCHAR AppUserModelIdBase[] = L"AyuGram.AyuGramDesktop";
+const WCHAR AppUserModelIdBase[] = L"Nexgram.NexgramDesktop"; // [Nexgram]
 #endif // OS_WIN_STORE
 
 } // namespace
@@ -213,7 +214,7 @@ void CleanupShortcut() {
 		return;
 	}
 
-	QString path = systemShortcutPath() + u"AyuGram.lnk"_q;
+	QString path = systemShortcutPath() + u"Nexgram.lnk"_q; // [Nexgram]
 	std::wstring p = QDir::toNativeSeparators(path).toStdWString();
 
 	DWORD attributes = GetFileAttributes(p.c_str());
@@ -345,8 +346,9 @@ bool checkInstalled(QString path = {}) {
 		}
 	}
 
-	const auto installed = u"AyuGram Desktop/AyuGram.lnk"_q;
-	const auto old = u"AyuGram for Windows/AyuGram.lnk"_q;
+	// [Nexgram] Свои ярлыки: ярлыки AyuGram принадлежат настоящему AyuGram.
+	const auto installed = u"Nexgram/Nexgram.lnk"_q;
+	const auto old = u"Nexgram Desktop/Nexgram.lnk"_q;
 	return validateShortcutAt(path + installed)
 		|| validateShortcutAt(path + old);
 }
@@ -358,7 +360,7 @@ bool ValidateShortcut() {
 	}
 
 	if (cAlphaVersion()) {
-		path += u"AyuGramAlpha.lnk"_q;
+		path += u"NexgramAlpha.lnk"_q; // [Nexgram]
 		if (validateShortcutAt(path)) {
 			return true;
 		}
@@ -367,7 +369,7 @@ bool ValidateShortcut() {
 			return true;
 		}
 
-		path += u"AyuGram.lnk"_q;
+		path += u"Nexgram.lnk"_q; // [Nexgram]
 		if (validateShortcutAt(path)) {
 			return true;
 		}
@@ -394,6 +396,13 @@ bool ValidateShortcut() {
 			QDir(cWorkingDir()).absolutePath()).toStdWString().c_str());
 	if (!SUCCEEDED(hr)) {
 		return false;
+	}
+
+	// [Nexgram] Иконка ярлыка — выбранная в настройках (её показывает панель задач).
+	if (const auto ico = AyuAssets::appIcoPath(); QFile::exists(ico)) {
+		shellLink->SetIconLocation(
+			QDir::toNativeSeparators(ico).toStdWString().c_str(),
+			0);
 	}
 
 	auto propertyStore = shellLink.try_as<IPropertyStore>();
