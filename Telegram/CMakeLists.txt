@@ -158,8 +158,6 @@ set(ayugram_files
         discord/discord_chats.cpp
         discord/discord_chats.h
         discord/discord_guard.h
-        discord/discord_web_login.cpp
-        discord/discord_web_login.h
         discord/nexgram_brand.h
         ayu/utils/ayu_mapper.cpp
         ayu/utils/ayu_mapper.h

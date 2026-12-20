@@ -2,7 +2,6 @@
 #include "discord/discord_account_box.h"
 
 #include "discord/discord_backend.h"
-#include "discord/discord_web_login.h"
 #include "qr/qr_generate.h"
 #include "settings.h"
 #include "ui/layers/generic_box.h"
@@ -52,9 +51,10 @@ void TokenBox(not_null<Ui::GenericBox*> box) {
 	box->setTitle(rpl::single(u"Вход по токену"_q));
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
-		rpl::single(u"Токен даёт полный доступ к аккаунту Discord. "
-			"Вставляй его только сюда и никому не отправляй. "
-			"Nexgram хранит его зашифрованным (Windows DPAPI)."_q),
+		rpl::single(u"Возьми токен из обычного Discord (браузер или "
+			"приложение). Токен даёт полный доступ к аккаунту: вставляй "
+			"его только сюда и никому не отправляй. Nexgram хранит его "
+			"зашифрованным (Windows DPAPI)."_q),
 		st::boxLabel));
 	// Поле пароля сделано на QLineEdit — в addRow его не положить,
 	// поэтому кладём контейнер и растягиваем поле по его ширине.
@@ -169,10 +169,11 @@ void AccountBox(not_null<Ui::GenericBox*> box) {
 		}
 	}, box->lifetime());
 
-	// Запасные способы: QR (Discord иногда просит капчу) и токен.
+	// Запасной способ: QR. Discord часто просит на нём капчу,
+	// а обходить её мы не будем — поэтому основной способ токен.
 	const auto qrLink = box->addRow(object_ptr<Ui::LinkButton>(
 		box,
-		u"Войти по QR-коду с телефона"_q));
+		u"Войти по QR-коду (Discord может попросить капчу)"_q));
 	qrLink->setClickedCallback([=] {
 		state->waitingQr = true;
 		state->status = u"Получаю QR-код…"_q;
@@ -180,25 +181,14 @@ void AccountBox(not_null<Ui::GenericBox*> box) {
 			{ u"type"_q, u"login_qr"_q },
 		});
 	});
-	const auto tokenLink = box->addRow(object_ptr<Ui::LinkButton>(
-		box,
-		u"Вставить токен вручную"_q));
-	tokenLink->setClickedCallback([=] {
+	// Основной способ: токен из обычного Discord. Вход через встроенное
+	// окно discord.com пробовали — Discord отзывает такую сессию (4004).
+	box->addButton(rpl::single(u"Вставить токен"_q), [=] {
 		box->uiShow()->showBox(Box(TokenBox));
-	});
-
-	// Основной способ: настоящая страница входа discord.com.
-	box->addButton(rpl::single(u"Войти"_q), [=] {
-		state->status = u"Войди в открывшемся окне Discord. "
-			"Когда вход завершится, оно закроется само."_q;
-		OpenWebLogin();
 	});
 	box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
 	box->addLeftButton(rpl::single(u"Выйти"_q), [=] {
 		Backend::Instance().send(QJsonObject{ { u"type"_q, u"logout"_q } });
-		// Забываем и вход во встроенном браузере — иначе «Войти» молча
-		// вошёл бы в тот же аккаунт.
-		QDir(cWorkingDir() + u"tdata/discord_webview"_q).removeRecursively();
 	});
 
 	// Закрыли окно посреди входа — отменяем вход у бэкенда.
