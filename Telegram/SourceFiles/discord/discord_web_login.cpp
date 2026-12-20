@@ -19,8 +19,30 @@ namespace {
 const auto kCaptureScript = QByteArray(R"JS((function(){
  if (window !== window.top) return;
  var sent = false;
+ // Токен пользователя Discord: три части через точку, первая — ID
+ // пользователя (число) в base64. Остальные заголовки Authorization
+ // (их страница шлёт и до входа) пропускаем.
+ function isUserToken(value) {
+  var parts = value.split('.');
+  if (parts.length !== 3) return false;
+  try {
+   var b64 = parts[0].replace(/-/g, '+').replace(/_/g, '/');
+   while (b64.length % 4) b64 += '=';
+   return /^[0-9]{15,21}$/.test(atob(b64));
+  } catch (e) {
+   return false;
+  }
+ }
  function report(value) {
-  if (sent || typeof value !== 'string' || value.length < 20) return;
+  if (sent || typeof value !== 'string') return;
+  value = value.trim();
+  if (!isUserToken(value)) {
+   // В лог Nexgram — только форма значения, не само значение.
+   window.external.invoke(JSON.stringify({
+    type: 'skipped', length: value.length, parts: value.split('.').length
+   }));
+   return;
+  }
   sent = true;
   window.external.invoke(JSON.stringify({ type: 'token', token: value }));
  }
@@ -32,7 +54,9 @@ const auto kCaptureScript = QByteArray(R"JS((function(){
  var originalFetch = window.fetch;
  window.fetch = function(input, init) {
   try {
-   var h = init && init.headers;
+   var h = (init && init.headers)
+    || (typeof Request !== 'undefined' && input instanceof Request
+     ? input.headers : null);
    var v = !h ? null
     : (typeof Headers !== 'undefined' && h instanceof Headers)
     ? h.get('Authorization')
@@ -92,7 +116,14 @@ void OpenWebLogin() {
 
 	webview->setMessageHandler([=](const QJsonDocument &message) {
 		const auto object = message.object();
-		if (object.value(u"type"_q).toString() != u"token"_q) {
+		const auto type = object.value(u"type"_q).toString();
+		if (type == u"skipped"_q) {
+			LOG(("Discord: web login skipped an Authorization value "
+				"(length %1, parts %2)."
+				).arg(object.value(u"length"_q).toInt()
+				).arg(object.value(u"parts"_q).toInt()));
+			return;
+		} else if (type != u"token"_q) {
 			return;
 		}
 		const auto token = object.value(u"token"_q).toString().trimmed();
