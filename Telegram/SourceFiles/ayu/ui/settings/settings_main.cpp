@@ -5,6 +5,8 @@
 //
 // Copyright @Radolyn, 2026
 #include "ayu/ui/settings/settings_main.h"
+#include "discord/discord_account_box.h" // [Nexgram]
+#include "ui/layers/generic_box.h" // [Nexgram]
 
 #include "lang_auto.h"
 #include "ayu/ui/settings/settings_appearance.h"
@@ -107,6 +109,18 @@ void BuildCategories(SectionBuilder &builder) {
 		.targetSection = AyuGhost::Id(),
 		.icon = { &st::menuIconGroupReactions },
 	});
+	// [Nexgram] Аккаунт Discord: вход по QR / токену, выход.
+	if (const auto controller = builder.controller()) {
+		builder.addButton({
+			.id = u"nexgram/discord"_q,
+			.title = rpl::single(u"Discord"_q),
+			.icon = { &st::menuIconChatBubble },
+			.label = Discord::AccountLabel(),
+			.onClick = [=] {
+				controller->show(Box(Discord::AccountBox));
+			},
+		});
+	}
 	builder.addSectionButton({
 		.title = tr::ayu_CategoryFilters(),
 		.targetSection = AyuFilters::Id(),

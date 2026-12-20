@@ -7,6 +7,7 @@
 #include "settings.h" // cWorkingDir()
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -39,7 +40,9 @@ Backend &Backend::Instance() {
 	return *Created;
 }
 
-Backend::Backend(QObject *parent) : QObject(parent) {
+Backend::Backend(QObject *parent)
+: QObject(parent)
+, _account(QJsonObject{ { u"state"_q, u"logged_out"_q } }) {
 }
 
 Backend::~Backend() {
@@ -59,32 +62,49 @@ void Backend::start() {
 	if (_process) {
 		return;
 	}
+	// Данные бэкенда живут рядом с данными Nexgram.
+	const auto dataDir = cWorkingDir() + u"tdata/discord"_q;
+	QDir().mkpath(dataDir);
+
+	auto program = QString();
+	auto arguments = QStringList();
 	const auto path = cWorkingDir() + kConfigFileName;
-	auto file = QFile(path);
-	if (!file.open(QIODevice::ReadOnly)) {
-		LOG(("Discord: no %1, Discord chats are disabled.").arg(path));
-		return;
+	if (auto file = QFile(path); file.open(QIODevice::ReadOnly)) {
+		// Режим разработки: Python и скрипт из discord.json.
+		auto error = QJsonParseError();
+		const auto config = QJsonDocument::fromJson(
+			file.readAll(),
+			&error).object();
+		if (error.error != QJsonParseError::NoError) {
+			LOG(("Discord: bad %1: %2").arg(path, error.errorString()));
+			return;
+		}
+		if (!config.value(u"enabled"_q).toBool(true)) {
+			LOG(("Discord: disabled in %1.").arg(path));
+			return;
+		}
+		program = config.value(u"python"_q).toString(u"python"_q);
+		const auto script = config.value(u"script"_q).toString();
+		if (script.isEmpty() || !QFile::exists(script)) {
+			LOG(("Discord: script not found: '%1'.").arg(script));
+			return;
+		}
+		arguments = QStringList{ u"-u"_q, script }; // -u: без буферизации
+		for (const auto &arg : config.value(u"args"_q).toArray()) {
+			arguments.push_back(arg.toString());
+		}
+	} else {
+		// Обычный режим: собранный бэкенд рядом с Nexgram.exe.
+		program = cExeDir() + u"nexgram_backend/nexgram_backend.exe"_q;
+		if (!QFile::exists(program)) {
+			LOG(("Discord: no %1 and no %2, Discord chats are disabled."
+				).arg(path, program));
+			return;
+		}
 	}
-	auto error = QJsonParseError();
-	const auto config = QJsonDocument::fromJson(file.readAll(), &error).object();
-	if (error.error != QJsonParseError::NoError) {
-		LOG(("Discord: bad %1: %2").arg(path, error.errorString()));
-		return;
-	}
-	if (!config.value(u"enabled"_q).toBool(true)) {
-		LOG(("Discord: disabled in %1.").arg(path));
-		return;
-	}
-	const auto python = config.value(u"python"_q).toString(u"python"_q);
-	const auto script = config.value(u"script"_q).toString();
-	if (script.isEmpty() || !QFile::exists(script)) {
-		LOG(("Discord: script not found: '%1'.").arg(script));
-		return;
-	}
-	auto arguments = QStringList{ u"-u"_q, script }; // -u: stdout без буферизации
-	for (const auto &arg : config.value(u"args"_q).toArray()) {
-		arguments.push_back(arg.toString());
-	}
+	arguments.push_back(u"--data"_q);
+	arguments.push_back(dataDir);
+	const auto python = program;
 
 	_process = new QProcess(this);
 	connect(_process, &QProcess::readyReadStandardOutput, this, [=] {
@@ -140,6 +160,10 @@ rpl::producer<bool> Backend::readyValue() const {
 
 std::optional<QJsonObject> Backend::lastChats() const {
 	return _lastChats;
+}
+
+rpl::variable<QJsonObject> &Backend::accountValue() {
+	return _account;
 }
 
 void Backend::readStdout() {
@@ -198,6 +222,8 @@ void Backend::handleLine(const QByteArray &line) {
 		_ready = true;
 	} else if (type == u"chats"_q) {
 		_lastChats = message;
+	} else if (type == u"account"_q) {
+		_account = message;
 	}
 	_messages.fire_copy(message);
 }
@@ -208,6 +234,7 @@ void Backend::processFinished(int exitCode, QProcess::ExitStatus status) {
 		).arg(status == QProcess::NormalExit ? "normal" : "crashed"));
 	_ready = false;
 	_lastChats = std::nullopt;
+	_account = QJsonObject{ { u"state"_q, u"logged_out"_q } };
 }
 
 // Самопроверка предохранителя: настоящий сериализованный запрос с фейковым

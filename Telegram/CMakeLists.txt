@@ -151,6 +151,8 @@ set(ayugram_files
         ayu/ayu_lang.h
         ayu/ayu_infra.cpp
         ayu/ayu_infra.h
+        discord/discord_account_box.cpp
+        discord/discord_account_box.h
         discord/discord_backend.cpp
         discord/discord_backend.h
         discord/discord_chats.cpp

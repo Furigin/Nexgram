@@ -11,7 +11,10 @@
 //   "script": "C:/Users/.../priject/discord_backend.py",
 //   "args": ["--fake"]
 // }
-// Нет файла или "enabled": false — форк работает как обычный AyuGram.
+// Нет discord.json — ищем готовый бэкенд рядом с Nexgram:
+//   <папка Nexgram>/nexgram_backend/nexgram_backend.exe
+// Данные бэкенда (токен, нумерация чатов, кэш) — в tdata/discord.
+// "enabled": false в discord.json — форк работает как обычный AyuGram.
 #pragma once
 
 #include <QtCore/QJsonObject>
@@ -43,6 +46,9 @@ public:
 	// пользователь войдёт в аккаунт, поэтому запоминаем его.
 	[[nodiscard]] std::optional<QJsonObject> lastChats() const;
 
+	// Состояние аккаунта Discord: {"state": logged_in|connecting|logged_out, "name"}.
+	[[nodiscard]] rpl::variable<QJsonObject> &accountValue();
+
 private:
 	explicit Backend(QObject *parent);
 	~Backend();
@@ -58,6 +64,7 @@ private:
 	rpl::event_stream<QJsonObject> _messages;
 	rpl::variable<bool> _ready = false;
 	std::optional<QJsonObject> _lastChats;
+	rpl::variable<QJsonObject> _account;
 
 };
 
