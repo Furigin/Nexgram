@@ -27,6 +27,7 @@ private:
 		int y,
 		float strokeOpacity);
 	[[nodiscard]] int cellWidth() const;
+	void chooseCustomIcon(); // [Nexgram]
 
 	Ui::Animations::Simple _animation;
 	QString _wasSelected;

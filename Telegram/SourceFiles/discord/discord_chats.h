@@ -58,6 +58,12 @@ public:
 	// Перехват «печатает…» (из Api::SendProgressManager).
 	void sendTyping(not_null<History*> history);
 
+	// Перехват редактирования своего сообщения (из Api::EditMessage).
+	void editMessage(not_null<HistoryItem*> item, const QString &text);
+
+	// Перехват реакций (из Data::Reactions::send): весь мой набор реакций.
+	void sendReactions(not_null<HistoryItem*> item);
+
 	// Перехват отметки о прочтении (из Data::Histories::readInboxTill).
 	void readTill(not_null<History*> history, MsgId tillId);
 
@@ -75,6 +81,7 @@ private:
 	void applyTyping(int n);
 	void applyEdited(int n, const QJsonObject &message);
 	void applyDeleted(int n, MsgId id);
+	void applyReactions(not_null<HistoryItem*> item, const QJsonArray &list);
 	void sendToBackend(
 		not_null<History*> history,
 		const QString &text,
@@ -116,6 +123,10 @@ private:
 	const Api::MessageToSend &message,
 	not_null<DocumentData*> document);
 [[nodiscard]] bool HandleSendTyping(not_null<History*> history);
+[[nodiscard]] bool HandleEditMessage(
+	not_null<HistoryItem*> item,
+	const QString &text);
+[[nodiscard]] bool HandleSendReactions(not_null<HistoryItem*> item);
 
 // Подписаться на сессии (вызывается из Discord::Start()).
 void AttachToSessions();

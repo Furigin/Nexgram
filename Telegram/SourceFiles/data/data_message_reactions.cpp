@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_message_reactions.h"
+#include "discord/discord_chats.h" // [Discord fork]
 
 #include "api/api_global_privacy.h"
 #include "apiwrap.h"
@@ -1484,6 +1485,10 @@ std::optional<Reaction> Reactions::parse(const MTPAvailableEffect &entry) {
 }
 
 void Reactions::send(not_null<HistoryItem*> item, bool addToRecent) {
+	// [Discord fork] Чат Discord: реакции уходят в бэкенд, не на сервер.
+	if (Discord::HandleSendReactions(item)) {
+		return;
+	}
 	const auto id = item->fullId();
 	auto &api = _owner->session().api();
 	auto i = _sentRequests.find(id);

@@ -20,6 +20,7 @@ const auto WIN95_ICON = u"win95"_q;
 const auto CHIBI_ICON = u"chibi"_q;
 const auto CHIBI2_ICON = u"chibi2"_q;
 const auto EXTERA2_ICON = u"extera2"_q;
+const auto CUSTOM_ICON = u"custom"_q; // [Nexgram] своя картинка пользователя
 
 void loadAppIco();
 [[nodiscard]] QString appIcoPath();
@@ -29,5 +30,10 @@ void loadAppIco();
 [[nodiscard]] QString currentAppLogoName();
 [[nodiscard]] QImage currentAppLogo();
 [[nodiscard]] QImage currentAppLogoPad();
+
+// [Nexgram] Своя иконка: файл в tdata, ставится из настроек оформления.
+[[nodiscard]] QString customIconPath();
+bool setCustomIcon(const QImage &image);
+void invalidateIcons();
 
 } // namespace AyuAssets

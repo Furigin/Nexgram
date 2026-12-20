@@ -9,6 +9,7 @@
 #include "ayu/ui/ayu_logo.h"
 #include "ayu/ayu_settings.h"
 #include "core/application.h"
+#include "core/file_utilities.h"
 #include "main/main_domain.h"
 #include "tray.h"
 #include "ui/painter.h"
@@ -37,6 +38,7 @@ const auto kIcons = std::vector<QString>{
 	AyuAssets::CHIBI_ICON,
 	AyuAssets::CHIBI2_ICON,
 	AyuAssets::EXTERA2_ICON,
+	AyuAssets::CUSTOM_ICON, // [Nexgram] «+ своя»
 };
 
 const auto kRows = int(kIcons.size()) / IconPicker::kColumns
@@ -163,6 +165,12 @@ void IconPicker::mousePressEvent(QMouseEvent *e) {
 					break;
 				}
 
+				// [Nexgram] Своя иконка: выбор картинки (и смена по повторному клику).
+				if (iconName == AyuAssets::CUSTOM_ICON) {
+					chooseCustomIcon();
+					return;
+				}
+
 				if (settings.appIcon() != iconName) {
 					_wasSelected = settings.appIcon();
 					_animation.start(
@@ -185,4 +193,37 @@ void IconPicker::mousePressEvent(QMouseEvent *e) {
 
 		repaint();
 	}
+}
+
+void IconPicker::chooseCustomIcon() {
+	const auto weak = QPointer<IconPicker>(this);
+	FileDialog::GetOpenPath(
+		this,
+		u"Nexgram: своя иконка"_q,
+		FileDialog::ImagesFilter(),
+		[=](FileDialog::OpenResult &&result) {
+			const auto image = !result.remoteContent.isEmpty()
+				? QImage::fromData(result.remoteContent)
+				: !result.paths.isEmpty()
+				? QImage(result.paths.front())
+				: QImage();
+			if (!weak || !AyuAssets::setCustomIcon(image)) {
+				return;
+			}
+			auto &settings = AyuSettings::getInstance();
+			if (settings.appIcon() != AyuAssets::CUSTOM_ICON) {
+				weak->_wasSelected = settings.appIcon();
+				weak->_animation.start(
+					[=] { if (weak) weak->update(); },
+					0.0,
+					1.0,
+					kSelectDuration,
+					anim::easeOutCubic);
+				settings.setAppIcon(AyuAssets::CUSTOM_ICON);
+			}
+			weak->_cachedIcons.erase(AyuAssets::CUSTOM_ICON);
+			AyuAssets::invalidateIcons();
+			ApplyIcon();
+			weak->update();
+		});
 }

@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_editing.h"
+#include "discord/discord_chats.h" // [Discord fork]
 
 #include "api/api_media.h"
 #include "api/api_text_entities.h"
@@ -308,6 +309,18 @@ mtpRequestId EditMessage(
 		DoneCallback &&done,
 		FailCallback &&fail,
 		std::optional<MTPInputMedia> inputMedia = std::nullopt) {
+	// [Discord fork] Чат Discord: правка уходит в бэкенд, не на сервер.
+	if (Discord::HandleEditMessage(item, textWithEntities.text)) {
+		const auto apply = [] {};
+		if constexpr (WithId<DoneCallback>) {
+			done(apply, mtpRequestId(0));
+		} else if constexpr (WithoutId<DoneCallback>) {
+			done(apply);
+		} else if constexpr (WithoutCallback<DoneCallback>) {
+			done();
+		}
+		return 0;
+	}
 	if (item->computeSuggestionActions()
 		== SuggestionActions::AcceptAndDecline) {
 		return SuggestMessageOrMedia(

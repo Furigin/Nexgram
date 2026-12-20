@@ -11,6 +11,7 @@
 #include "data/data_changes.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
+#include "data/data_message_reactions.h"
 #include "data/data_chat_filters.h"
 #include "data/data_send_action.h"
 #include "data/data_photo.h"
@@ -119,6 +120,13 @@ void Chats::handle(const QJsonObject &message) {
 		applyEdited(
 			message.value(u"n"_q).toInt(),
 			message.value(u"msg"_q).toObject());
+	} else if (type == u"reactions"_q) {
+		const auto peer = peerFromUser(
+			UserId(FakeUserId(message.value(u"n"_q).toInt())));
+		const auto id = ReadMsgId(message.value(u"id"_q));
+		if (const auto item = _session->data().message(peer, id)) {
+			applyReactions(item, message.value(u"reactions"_q).toArray());
+		}
 	} else if (type == u"deleted"_q) {
 		applyDeleted(
 			message.value(u"n"_q).toInt(),
@@ -273,20 +281,23 @@ HistoryItem *Chats::makeItem(
 	// Иначе Telegram пошёл бы искать его на своих серверах.
 	const auto replyId = ReadMsgId(message.value(u"reply_to"_q));
 	if (replyId && _session->data().message(history->peer, replyId)) {
+		// Без HasReplyInfo Telegram не рисует цитату ответа.
+		fields.flags |= MessageFlag::HasReplyInfo;
 		fields.replyTo = FullReplyTo{
 			.messageId = FullMsgId(history->peer->id, replyId),
 		};
 	}
-	if (photo) {
-		return history->makeMessage(
+	const auto item = photo
+		? history->makeMessage(
 			std::move(fields),
 			not_null<PhotoData*>(photo),
-			textWithEntities);
-	}
-	return history->makeMessage(
-		std::move(fields),
-		textWithEntities,
-		MTP_messageMediaEmpty());
+			textWithEntities)
+		: history->makeMessage(
+			std::move(fields),
+			textWithEntities,
+			MTP_messageMediaEmpty());
+	applyReactions(item, message.value(u"reactions"_q).toArray());
+	return item;
 }
 
 PhotoData *Chats::makePhoto(const QString &path, TimeId date) {
@@ -579,6 +590,68 @@ void Chats::applyEdited(int n, const QJsonObject &message) {
 	_session->data().requestItemTextRefresh(item);
 }
 
+void Chats::applyReactions(
+		not_null<HistoryItem*> item,
+		const QJsonArray &list) {
+	if (list.isEmpty() && item->reactions().empty()) {
+		return;
+	}
+	// Собираем ту же структуру, что приходит с серверов Telegram.
+	using Flag = MTPDreactionCount::Flag;
+	auto results = QVector<MTPReactionCount>();
+	auto order = 0;
+	for (const auto &value : list) {
+		const auto reaction = value.toObject();
+		const auto emoji = reaction.value(u"emoji"_q).toString();
+		const auto count = reaction.value(u"count"_q).toInt();
+		if (emoji.isEmpty() || count <= 0) {
+			continue;
+		}
+		const auto me = reaction.value(u"me"_q).toBool();
+		results.push_back(MTP_reactionCount(
+			MTP_flags(me ? Flag::f_chosen_order : Flag(0)),
+			MTP_int(me ? order++ : 0),
+			MTP_reactionEmoji(MTP_string(emoji)),
+			MTP_int(count)));
+	}
+	const auto data = MTPMessageReactions(MTP_messageReactions(
+		MTP_flags(0),
+		MTP_vector<MTPReactionCount>(std::move(results)),
+		MTPVector<MTPMessagePeerReaction>(),
+		MTPVector<MTPMessageReactor>()));
+	item->updateReactions(&data);
+	_session->data().requestItemResize(item);
+}
+
+void Chats::editMessage(not_null<HistoryItem*> item, const QString &text) {
+	// Сразу показываем новый текст, правку отправляем в Discord.
+	auto textWithEntities = TextWithEntities{ text };
+	TextUtilities::ParseEntities(textWithEntities, TextParseLinks);
+	item->setText(textWithEntities);
+	_session->data().requestItemTextRefresh(item);
+	Backend::Instance().send(QJsonObject{
+		{ u"type"_q, u"edit"_q },
+		{ u"n"_q, ChannelNumber(item->history()->peer) },
+		{ u"id"_q, item->id.bare },
+		{ u"text"_q, text },
+	});
+}
+
+void Chats::sendReactions(not_null<HistoryItem*> item) {
+	auto emojis = QJsonArray();
+	for (const auto &id : item->chosenReactions()) {
+		if (const auto emoji = id.emoji(); !emoji.isEmpty()) {
+			emojis.push_back(emoji); // кастомные (премиум) эмодзи Discord не примет
+		}
+	}
+	Backend::Instance().send(QJsonObject{
+		{ u"type"_q, u"react"_q },
+		{ u"n"_q, ChannelNumber(item->history()->peer) },
+		{ u"id"_q, item->id.bare },
+		{ u"emojis"_q, emojis },
+	});
+}
+
 void Chats::applyDeleted(int n, MsgId id) {
 	const auto peer = peerFromUser(UserId(FakeUserId(n)));
 	if (const auto item = _session->data().message(peer, id)) {
@@ -656,6 +729,26 @@ bool HandleSendTyping(not_null<History*> history) {
 	}
 	if (const auto chats = Find(&history->session())) {
 		chats->sendTyping(history);
+	}
+	return true;
+}
+
+bool HandleEditMessage(not_null<HistoryItem*> item, const QString &text) {
+	if (!IsDiscordPeer(item->history()->peer)) {
+		return false;
+	}
+	if (const auto chats = Find(&item->history()->session())) {
+		chats->editMessage(item, text);
+	}
+	return true;
+}
+
+bool HandleSendReactions(not_null<HistoryItem*> item) {
+	if (!IsDiscordPeer(item->history()->peer)) {
+		return false;
+	}
+	if (const auto chats = Find(&item->history()->session())) {
+		chats->sendReactions(item);
 	}
 	return true;
 }

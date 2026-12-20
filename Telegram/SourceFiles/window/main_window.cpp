@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/main_window.h"
+#include "discord/nexgram_brand.h" // [Nexgram]
 
 #include "api/api_updates.h"
 #include "apiwrap.h"
@@ -1002,7 +1003,7 @@ void MainWindow::updateTitle() {
 	const auto key = session ? session->activeChatCurrent() : Dialogs::Key();
 	const auto thread = key ? key.thread() : nullptr;
 	if (!thread || settings.hideChatName) {
-		const auto title = user.isEmpty() ? u"AyuGram"_q : user;
+		const auto title = user.isEmpty() ? Nexgram::DisplayName() : user;
 		setDialogTitle(title + added + suffix, thread);
 		return;
 	}

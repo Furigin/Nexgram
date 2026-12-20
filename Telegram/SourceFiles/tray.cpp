@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tray.h"
+#include "discord/nexgram_brand.h" // [Nexgram]
 
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -28,8 +29,8 @@ namespace Core {
 QString TrayIconToolTip() {
 	const auto counter = Core::App().unreadBadge();
 	return (counter > 0)
-		? u"%1 (%2)"_q.arg(AppName.utf16()).arg(counter)
-		: AppName.utf16();
+		? u"%1 (%2)"_q.arg(Nexgram::DisplayName()).arg(counter)
+		: Nexgram::DisplayName();
 }
 
 Tray::Tray() {
@@ -103,7 +104,7 @@ void Tray::rebuildMenu() {
 				? tr::lng_minimize_to_tray(tr::now)
 				: tr::lng_open_from_tray(tr::now).replace(
 					u"Telegram"_q,
-					u"AyuGram"_q);
+					Nexgram::DisplayName());
 		});
 
 		_tray.addAction(
@@ -165,7 +166,7 @@ void Tray::rebuildMenu() {
 	) | rpl::map([] {
 		return tr::lng_quit_from_tray(tr::now).replace(
 			u"Telegram"_q,
-			u"AyuGram"_q);
+			Nexgram::DisplayName());
 	});
 	_tray.addAction(std::move(quitText), [] { Core::Quit(); });
 
