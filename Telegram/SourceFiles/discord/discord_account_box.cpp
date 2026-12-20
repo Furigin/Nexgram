@@ -2,15 +2,19 @@
 #include "discord/discord_account_box.h"
 
 #include "discord/discord_backend.h"
+#include "discord/discord_web_login.h"
 #include "qr/qr_generate.h"
+#include "settings.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/fields/password_input.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/painter.h"
 
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 
+#include <QtCore/QDir>
 #include <QtCore/QJsonObject>
 
 namespace Discord {
@@ -165,19 +169,36 @@ void AccountBox(not_null<Ui::GenericBox*> box) {
 		}
 	}, box->lifetime());
 
-	box->addButton(rpl::single(u"Войти по QR"_q), [=] {
+	// Запасные способы: QR (Discord иногда просит капчу) и токен.
+	const auto qrLink = box->addRow(object_ptr<Ui::LinkButton>(
+		box,
+		u"Войти по QR-коду с телефона"_q));
+	qrLink->setClickedCallback([=] {
 		state->waitingQr = true;
 		state->status = u"Получаю QR-код…"_q;
 		Backend::Instance().send(QJsonObject{
 			{ u"type"_q, u"login_qr"_q },
 		});
 	});
-	box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
-	box->addLeftButton(rpl::single(u"По токену"_q), [=] {
+	const auto tokenLink = box->addRow(object_ptr<Ui::LinkButton>(
+		box,
+		u"Вставить токен вручную"_q));
+	tokenLink->setClickedCallback([=] {
 		box->uiShow()->showBox(Box(TokenBox));
 	});
+
+	// Основной способ: настоящая страница входа discord.com.
+	box->addButton(rpl::single(u"Войти"_q), [=] {
+		state->status = u"Войди в открывшемся окне Discord. "
+			"Когда вход завершится, оно закроется само."_q;
+		OpenWebLogin();
+	});
+	box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
 	box->addLeftButton(rpl::single(u"Выйти"_q), [=] {
 		Backend::Instance().send(QJsonObject{ { u"type"_q, u"logout"_q } });
+		// Забываем и вход во встроенном браузере — иначе «Войти» молча
+		// вошёл бы в тот же аккаунт.
+		QDir(cWorkingDir() + u"tdata/discord_webview"_q).removeRecursively();
 	});
 
 	// Закрыли окно посреди входа — отменяем вход у бэкенда.
