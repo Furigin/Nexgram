@@ -200,6 +200,16 @@ async def run_fake() -> None:
             send({"type": "message", "n": msg["n"], "msg": echo})
         elif t == "read":
             pass
+        elif t == "edit":
+            for m in history:
+                if m["id"] == msg.get("id") and m["out"]:
+                    m["text"] = msg.get("text", "")
+                    send({"type": "edited", "n": msg["n"], "msg": m})
+        elif t == "react":
+            # Собеседник «ставит» такую же реакцию в ответ: видно счётчик 2.
+            emojis = msg.get("emojis") or []
+            send({"type": "reactions", "n": msg["n"], "id": msg.get("id"),
+                  "reactions": [{"emoji": e, "count": 2, "me": True} for e in emojis]})
 
     loop = asyncio.get_running_loop()
     start_stdin_reader(loop, handle)
@@ -242,6 +252,7 @@ async def run_discord() -> None:
     HISTORY_GAP = 1.0
 
     typing_sent: dict[int, float] = {}  # n -> когда последний раз слали «печатает»
+    REACTION_GAP = 0.5                    # пауза между запросами реакций (лимиты Discord)
     TYPING_GAP = 8
     ready = asyncio.Event()
     # nonce отправленных из AyuGram сообщений: их on_message не пересылаем обратно
@@ -317,6 +328,7 @@ async def run_discord() -> None:
         lid = local_id(message.id)
         known_ids[lid] = message.id
         reply = message.reference.message_id if message.reference else None
+        reactions = reactions_of(message)
         return {
             "id": lid,
             "discord_id": str(message.id),
@@ -327,7 +339,19 @@ async def run_discord() -> None:
             "date": int(message.created_at.timestamp()),
             "attachments": attachments,
             "reply_to": local_id(reply) if reply else None,
+            "reactions": reactions,
         }
+
+    def reactions_of(message) -> list:
+        """Реакции сообщения: только обычные эмодзи (кастомные Discord-эмодзи
+        Telegram показать не может)."""
+        return [{"emoji": str(r.emoji), "count": r.count, "me": bool(r.me)}
+                for r in message.reactions if not r.is_custom_emoji()]
+
+    async def message_by_id(ch, sf: int):
+        """Сообщение из кэша discord.py, а если его там нет — с сервера Discord."""
+        cached = client._connection._get_message(sf)
+        return cached if cached is not None else await ch.fetch_message(sf)
 
     async def channel_by_n(n: int):
         """Канал по номеру. Старых ЛС может не быть в памяти — тогда догружаем."""
@@ -426,6 +450,41 @@ async def run_discord() -> None:
             return
         send({"type": "deleted", "n": numbers.get(ch.id), "id": local_id(payload.message_id)})
 
+    async def send_reactions(message):
+        send({"type": "reactions", "n": numbers.get(message.channel.id),
+              "id": local_id(message.id), "reactions": reactions_of(message)})
+
+    @client.event
+    async def on_reaction_add(reaction, user):
+        if is_dm(reaction.message.channel):
+            await send_reactions(reaction.message)
+
+    @client.event
+    async def on_reaction_remove(reaction, user):
+        if is_dm(reaction.message.channel):
+            await send_reactions(reaction.message)
+
+    @client.event
+    async def on_raw_reaction_add(payload):
+        await raw_reaction(payload)
+
+    @client.event
+    async def on_raw_reaction_remove(payload):
+        await raw_reaction(payload)
+
+    async def raw_reaction(payload):
+        # Сообщения из кэша обрабатывают on_reaction_add/remove (там реакции
+        # уже обновлены). Здесь — только старые сообщения, которых нет в кэше.
+        if client._connection._get_message(payload.message_id) is not None:
+            return
+        ch = client.get_channel(payload.channel_id)
+        if ch is None or not is_dm(ch):
+            return
+        try:
+            await send_reactions(await ch.fetch_message(payload.message_id))
+        except Exception as e:
+            log.warning("Не удалось получить реакции: %s", e)
+
     @client.event
     async def on_typing(channel, user, when):
         if not is_dm(channel) or user.id == client.user.id:
@@ -483,6 +542,30 @@ async def run_discord() -> None:
                 full = await to_msg(sent)
                 send({"type": "sent", "nonce": msg.get("nonce"), "id": full["id"],
                       "discord_id": full["discord_id"], "date": full["date"], "msg": full})
+
+            elif t == "edit":
+                ch = await channel_by_n(msg["n"])
+                sf = known_ids.get(msg.get("id"))
+                if ch is not None and sf:
+                    target = await message_by_id(ch, sf)
+                    await target.edit(content=msg.get("text", ""))
+
+            elif t == "react":
+                # Приходит весь мой набор реакций — добавляем/убираем разницу.
+                ch = await channel_by_n(msg["n"])
+                sf = known_ids.get(msg.get("id"))
+                if ch is None or not sf:
+                    return
+                target = await message_by_id(ch, sf)
+                current = {str(r.emoji) for r in target.reactions
+                           if r.me and not r.is_custom_emoji()}
+                wanted = set(msg.get("emojis") or [])
+                for emoji in wanted - current:
+                    await target.add_reaction(emoji)
+                    await asyncio.sleep(REACTION_GAP)
+                for emoji in current - wanted:
+                    await target.remove_reaction(emoji, client.user)
+                    await asyncio.sleep(REACTION_GAP)
 
             elif t == "typing":
                 # Не чаще раза в TYPING_GAP секунд на канал: индикатор в Discord
