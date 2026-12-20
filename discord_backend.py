@@ -18,6 +18,8 @@ import asyncio
 import base64
 import json
 import re
+
+import aiohttp
 import logging
 import os
 import sys
@@ -323,6 +325,46 @@ async def run_client(token: str, attach) -> None:
             return None
 
     EMOJI_RE = re.compile(r"<(a?):(\w{2,32}):(\d{15,21})>")
+
+    async def send_voice_message(ch, path: str, voice: dict, nonce: str, reference):
+        """
+        Настоящее голосовое Discord (с плеером и волной), а не файл:
+          1. POST /channels/{id}/attachments — получить адрес для загрузки;
+          2. PUT файла по этому адресу;
+          3. POST сообщения с флагом IS_VOICE_MESSAGE (8192), длительностью и волной.
+        """
+        from discord.http import Route
+        data = Path(path).read_bytes()
+        upload = await client.http.request(
+            Route("POST", "/channels/{channel_id}/attachments", channel_id=ch.id),
+            json={"files": [{"filename": "voice-message.ogg", "file_size": len(data), "id": "0"}]})
+        att = upload["attachments"][0]
+        async with aiohttp.ClientSession() as http:
+            async with http.put(att["upload_url"], data=data,
+                                headers={"Content-Type": "audio/ogg"}) as r:
+                if r.status >= 300:
+                    raise RuntimeError(f"загрузка голосового: HTTP {r.status}")
+        # Волна Telegram: ~100 значений 0..31 -> Discord: до 256 байт 0..255.
+        tg = [max(0, min(31, int(v))) for v in (voice.get("waveform") or [])] or [0]
+        count = min(256, max(len(tg), 1))
+        wave = bytes(tg[i * len(tg) // count] * 255 // 31 for i in range(count))
+        payload = {
+            "flags": 8192,
+            "nonce": nonce,
+            "attachments": [{
+                "id": "0",
+                "filename": "voice-message.ogg",
+                "uploaded_filename": att["upload_filename"],
+                "duration_secs": float(voice.get("duration") or 1.0),
+                "waveform": base64.b64encode(wave).decode(),
+            }],
+        }
+        if reference is not None:
+            payload["message_reference"] = {"message_id": str(reference.message_id),
+                                            "channel_id": str(ch.id)}
+        result = await client.http.request(
+            Route("POST", "/channels/{channel_id}/messages", channel_id=ch.id), json=payload)
+        return discord.Message(state=client._connection, channel=ch, data=result)
 
     async def custom_emoji(text: str) -> tuple[str, list]:
         """
@@ -685,8 +727,16 @@ async def run_client(token: str, attach) -> None:
                     if sf:
                         reference = discord.MessageReference(
                             message_id=sf, channel_id=ch.id, fail_if_not_exists=False)
-                sent = await ch.send(msg.get("text") or None, files=files or None,
-                                     nonce=dc_nonce, reference=reference)
+                voice = msg.get("voice")
+                if isinstance(voice, dict) and len(msg.get("files") or []) == 1:
+                    for f in files:
+                        f.close()
+                    files = []
+                    sent = await send_voice_message(
+                        ch, msg["files"][0], voice, dc_nonce, reference)
+                else:
+                    sent = await ch.send(msg.get("text") or None, files=files or None,
+                                         nonce=dc_nonce, reference=reference)
                 for f in files:
                     f.close()
                 full = await to_msg(sent)
@@ -758,8 +808,10 @@ async def run_discord() -> None:
     """
     import discord
     from discord_login import LoginError, TokenStore, qr_login
+    from profile_sync import ProfileSync
 
     store = TokenStore(DATA_DIR / "discord_token.bin")
+    sync = ProfileSync(DATA_DIR, send)  # оформления профилей Nexgram
 
     # Токен из .env (старый способ) переносим в зашифрованное хранилище.
     load_dotenv(BASE_DIR / ".env")
@@ -822,6 +874,8 @@ async def run_discord() -> None:
 
     async def dispatch(msg: dict):
         t = msg.get("type")
+        if await sync.handle(msg):
+            return  # синхронизация оформлений работает и без входа в Discord
         if t == "hello":
             state["hello"] = True
         if t == "account":

@@ -1,0 +1,12 @@
+name = "nexgram-sync"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Имя твоего бота без @ (бот создаётся у @BotFather)
+BOT_USERNAME = "ВПИШИ_ИМЯ_БОТА"
+
+[[kv_namespaces]]
+binding = "NEXGRAM"
+# ID из команды: npx wrangler kv namespace create NEXGRAM
+id = "ВПИШИ_ID_KV"
