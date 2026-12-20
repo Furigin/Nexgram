@@ -9,6 +9,8 @@
 #include "core/application.h"
 #include "data/data_session.h"
 #include "data/data_changes.h"
+#include "data/data_document.h"
+#include "data/data_document_media.h"
 #include "data/data_chat_filters.h"
 #include "data/data_send_action.h"
 #include "data/data_photo.h"
@@ -53,6 +55,14 @@ rpl::lifetime AttachLifetime;
 
 [[nodiscard]] int ChannelNumber(not_null<const PeerData*> peer) {
 	return int(peerToUser(peer->id).bare - kFakeUserBase);
+}
+
+// На какое сообщение этого же Discord-чата отвечаем (0 — ни на какое).
+[[nodiscard]] MsgId ReplyToIn(
+		not_null<History*> history,
+		const Api::SendAction &action) {
+	const auto &id = action.replyTo.messageId;
+	return (id && id.peer == history->peer->id) ? id.msg : MsgId(0);
 }
 
 [[nodiscard]] MsgId ReadMsgId(const QJsonValue &value) {
@@ -105,6 +115,14 @@ void Chats::handle(const QJsonObject &message) {
 		applySent(message);
 	} else if (type == u"typing"_q) {
 		applyTyping(message.value(u"n"_q).toInt());
+	} else if (type == u"edited"_q) {
+		applyEdited(
+			message.value(u"n"_q).toInt(),
+			message.value(u"msg"_q).toObject());
+	} else if (type == u"deleted"_q) {
+		applyDeleted(
+			message.value(u"n"_q).toInt(),
+			ReadMsgId(message.value(u"id"_q)));
 	}
 }
 
@@ -251,6 +269,14 @@ HistoryItem *Chats::makeItem(
 		.from = out ? _session->userPeerId() : history->peer->id,
 		.date = date,
 	};
+	// Ответ: ссылаемся только на сообщение, которое уже есть в AyuGram.
+	// Иначе Telegram пошёл бы искать его на своих серверах.
+	const auto replyId = ReadMsgId(message.value(u"reply_to"_q));
+	if (replyId && _session->data().message(history->peer, replyId)) {
+		fields.replyTo = FullReplyTo{
+			.messageId = FullMsgId(history->peer->id, replyId),
+		};
+	}
 	if (photo) {
 		return history->makeMessage(
 			std::move(fields),
@@ -423,12 +449,49 @@ void Chats::ensureFilter() {
 		{}));
 }
 
+QString Chats::tempUploadPath(const QString &name) const {
+	const auto dir = cWorkingDir() + u"tdata/discord_upload/"_q;
+	QDir().mkpath(dir);
+	return dir + QString::number(base::RandomValue<uint32>()) + u"_"_q + name;
+}
+
+void Chats::sendToBackend(
+		not_null<History*> history,
+		const QString &text,
+		const QJsonArray &files,
+		MsgId replyTo) {
+	if (text.trimmed().isEmpty() && files.isEmpty()) {
+		return;
+	}
+	const auto n = ChannelNumber(history->peer);
+	const auto nonce = QString::number(base::RandomValue<uint64>());
+	_pending[nonce] = PendingSend{ .n = n, .text = text };
+	auto request = QJsonObject{
+		{ u"type"_q, u"send"_q },
+		{ u"n"_q, n },
+		{ u"text"_q, text },
+		{ u"nonce"_q, nonce },
+	};
+	if (!files.isEmpty()) {
+		request.insert(u"files"_q, files);
+	}
+	if (replyTo) {
+		request.insert(u"reply_to"_q, replyTo.bare);
+	}
+	Backend::Instance().send(request);
+}
+
+void Chats::sendText(
+		not_null<History*> history,
+		const QString &text,
+		MsgId replyTo) {
+	sendToBackend(history, text, {}, replyTo);
+}
+
 void Chats::sendFiles(
 		not_null<History*> history,
-		const Ui::PreparedList &list) {
-	// Файлы без пути на диске (вставка из буфера) сохраняем во временную папку.
-	const auto tempDir = cWorkingDir() + u"tdata/discord_upload/"_q;
-	QDir().mkpath(tempDir);
+		const Ui::PreparedList &list,
+		MsgId replyTo) {
 	auto paths = QJsonArray();
 	auto caption = QString();
 	for (const auto &file : list.files) {
@@ -437,54 +500,90 @@ void Chats::sendFiles(
 		}
 		auto path = file.path;
 		if (path.isEmpty()) {
-			const auto name = file.displayName.isEmpty()
+			// Файл без пути на диске (вставка из буфера) — во временную папку.
+			path = tempUploadPath(file.displayName.isEmpty()
 				? u"image.png"_q
-				: file.displayName;
-			path = tempDir
-				+ QString::number(base::RandomValue<uint32>())
-				+ u"_"_q
-				+ name;
+				: file.displayName);
 			auto out = QFile(path);
-			if (!file.content.isEmpty()
-				&& out.open(QIODevice::WriteOnly)) {
+			if (!file.content.isEmpty() && out.open(QIODevice::WriteOnly)) {
 				out.write(file.content);
 			} else if (file.content.isEmpty() && !file.preview.isNull()) {
 				file.preview.save(path, "PNG");
 			} else {
-				LOG(("Discord: can't prepare file %1").arg(name));
+				LOG(("Discord: can't prepare file %1").arg(path));
 				continue;
 			}
 		}
 		paths.push_back(path);
 	}
-	if (paths.isEmpty()) {
-		return;
+	sendToBackend(history, caption, paths, replyTo);
+}
+
+void Chats::sendDocument(
+		not_null<History*> history,
+		not_null<DocumentData*> document,
+		MsgId replyTo) {
+	// Имя и расширение — по типу: Discord показывает webp/png картинкой,
+	// webm/mp4 — видео. Анимированные TGS (lottie) Discord не умеет.
+	auto name = document->filename();
+	if (const auto sticker = document->sticker()) {
+		if (sticker->isLottie()) {
+			LOG(("Discord: animated (TGS) stickers are not supported."));
+			return;
+		}
+		name = sticker->isWebm() ? u"sticker.webm"_q : u"sticker.webp"_q;
+	} else if (document->isAnimation() || document->isGifv()) {
+		name = u"animation.mp4"_q;
+	} else if (name.isEmpty()) {
+		name = u"file"_q;
 	}
-	const auto n = ChannelNumber(history->peer);
-	const auto nonce = QString::number(base::RandomValue<uint64>());
-	_pending[nonce] = PendingSend{ .n = n, .text = caption };
+	auto path = document->filepath(true);
+	if (path.isEmpty()) {
+		// Стикеры и гифки из панели обычно уже загружены в память.
+		const auto media = document->createMediaView();
+		const auto bytes = media->bytes();
+		if (bytes.isEmpty()) {
+			LOG(("Discord: document is not downloaded yet: %1").arg(name));
+			return;
+		}
+		path = tempUploadPath(name);
+		auto out = QFile(path);
+		if (!out.open(QIODevice::WriteOnly)) {
+			LOG(("Discord: can't write %1").arg(path));
+			return;
+		}
+		out.write(bytes);
+	}
+	sendToBackend(history, QString(), QJsonArray{ path }, replyTo);
+}
+
+void Chats::sendTyping(not_null<History*> history) {
+	// Частоту ограничивает бэкенд (не чаще раза в 8 секунд на канал).
 	Backend::Instance().send(QJsonObject{
-		{ u"type"_q, u"send"_q },
-		{ u"n"_q, n },
-		{ u"text"_q, caption },
-		{ u"files"_q, paths },
-		{ u"nonce"_q, nonce },
+		{ u"type"_q, u"typing"_q },
+		{ u"n"_q, ChannelNumber(history->peer) },
 	});
 }
 
-void Chats::sendText(not_null<History*> history, const QString &text) {
-	if (text.trimmed().isEmpty()) {
+void Chats::applyEdited(int n, const QJsonObject &message) {
+	const auto peer = peerFromUser(UserId(FakeUserId(n)));
+	const auto item = _session->data().message(
+		peer,
+		ReadMsgId(message.value(u"id"_q)));
+	if (!item) {
 		return;
 	}
-	const auto n = ChannelNumber(history->peer);
-	const auto nonce = QString::number(base::RandomValue<uint64>());
-	_pending[nonce] = PendingSend{ .n = n, .text = text };
-	Backend::Instance().send(QJsonObject{
-		{ u"type"_q, u"send"_q },
-		{ u"n"_q, n },
-		{ u"text"_q, text },
-		{ u"nonce"_q, nonce },
-	});
+	auto text = TextWithEntities{ message.value(u"text"_q).toString() };
+	TextUtilities::ParseEntities(text, TextParseLinks);
+	item->setText(text);
+	_session->data().requestItemTextRefresh(item);
+}
+
+void Chats::applyDeleted(int n, MsgId id) {
+	const auto peer = peerFromUser(UserId(FakeUserId(n)));
+	if (const auto item = _session->data().message(peer, id)) {
+		item->destroy();
+	}
 }
 
 void Chats::readTill(not_null<History*> history, MsgId tillId) {
@@ -495,6 +594,12 @@ void Chats::readTill(not_null<History*> history, MsgId tillId) {
 	history->setInboxReadTill(tillId);
 	history->setUnreadCount(history->countStillUnreadLocal(tillId).value_or(0));
 	history->updateChatListEntry();
+	const auto n = ChannelNumber(history->peer);
+	auto &sent = _readSent[n];
+	if (tillId <= sent) {
+		return; // уже отметили — бэкенд не дёргаем
+	}
+	sent = tillId;
 	Backend::Instance().send(QJsonObject{
 		{ u"type"_q, u"read"_q },
 		{ u"n"_q, ChannelNumber(history->peer) },
@@ -508,7 +613,10 @@ bool HandleSendMessage(const Api::MessageToSend &message) {
 		return false;
 	}
 	if (const auto chats = Find(&history->session())) {
-		chats->sendText(history, message.textWithTags.text);
+		chats->sendText(
+			history,
+			message.textWithTags.text,
+			ReplyToIn(history, message.action));
 	}
 	return true;
 }
@@ -521,7 +629,33 @@ bool HandleSendFiles(
 		return false;
 	}
 	if (const auto chats = Find(&history->session())) {
-		chats->sendFiles(history, list);
+		chats->sendFiles(history, list, ReplyToIn(history, action));
+	}
+	return true;
+}
+
+bool HandleSendDocument(
+		const Api::MessageToSend &message,
+		not_null<DocumentData*> document) {
+	const auto history = message.action.history;
+	if (!IsDiscordPeer(history->peer)) {
+		return false;
+	}
+	if (const auto chats = Find(&history->session())) {
+		chats->sendDocument(
+			history,
+			document,
+			ReplyToIn(history, message.action));
+	}
+	return true;
+}
+
+bool HandleSendTyping(not_null<History*> history) {
+	if (!IsDiscordPeer(history->peer)) {
+		return false;
+	}
+	if (const auto chats = Find(&history->session())) {
+		chats->sendTyping(history);
 	}
 	return true;
 }

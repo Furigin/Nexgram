@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_sending.h"
+#include "discord/discord_chats.h" // [Discord fork]
 
 #include "api/api_text_entities.h"
 #include "apiwrap.h"
@@ -700,6 +701,10 @@ void SendExistingDocument(
 		MessageToSend &&message,
 		not_null<DocumentData*> document,
 		std::optional<MsgId> localMessageId) {
+	// [Discord fork] Стикер/гифка в чат Discord — файлом через бэкенд.
+	if (Discord::HandleSendDocument(message, document)) {
+		return;
+	}
 	if (!document->sticker()
 		&& !document->isVideoMessage()
 		&& !document->isVoiceMessage()) {

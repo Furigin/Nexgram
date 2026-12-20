@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_send_progress.h"
+#include "discord/discord_chats.h" // [Discord fork]
 
 #include "apiwrap.h"
 #include "base/unixtime.h"
@@ -121,6 +122,16 @@ void SendProgressManager::send(const Key &key, int progress) {
 	const auto &ghost = AyuSettings::ghost(_session);
 	if (!ghost.sendUploadProgress()) {
 		DEBUG_LOG(("[AyuGram] Don't send upload progress"));
+		return;
+	}
+
+	// [Discord fork] Чат Discord: «печатает…» уходит в бэкенд, не на сервер.
+	// Остальные статусы (загрузка файла и т.п.) для Discord не отправляем.
+	if (Discord::IsDiscordPeer(key.history->peer)) {
+		if (key.type == SendProgressType::Typing) {
+			[[maybe_unused]] const auto handled
+				= Discord::HandleSendTyping(key.history);
+		}
 		return;
 	}
 

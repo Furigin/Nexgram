@@ -14,6 +14,7 @@
 class History;
 class HistoryItem;
 class PhotoData;
+class DocumentData;
 class PeerData;
 class UserData;
 
@@ -37,10 +38,25 @@ public:
 	explicit Chats(not_null<Main::Session*> session);
 
 	// Перехват отправки текста (из ApiWrap::sendMessage).
-	void sendText(not_null<History*> history, const QString &text);
+	void sendText(
+		not_null<History*> history,
+		const QString &text,
+		MsgId replyTo);
 
 	// Перехват отправки файлов (из ApiWrap::sendFiles).
-	void sendFiles(not_null<History*> history, const Ui::PreparedList &list);
+	void sendFiles(
+		not_null<History*> history,
+		const Ui::PreparedList &list,
+		MsgId replyTo);
+
+	// Перехват отправки стикера / гифки (из Api::SendExistingDocument).
+	void sendDocument(
+		not_null<History*> history,
+		not_null<DocumentData*> document,
+		MsgId replyTo);
+
+	// Перехват «печатает…» (из Api::SendProgressManager).
+	void sendTyping(not_null<History*> history);
 
 	// Перехват отметки о прочтении (из Data::Histories::readInboxTill).
 	void readTill(not_null<History*> history, MsgId tillId);
@@ -57,6 +73,14 @@ private:
 	void applyNewMessage(int n, const QJsonObject &message);
 	void applySent(const QJsonObject &message);
 	void applyTyping(int n);
+	void applyEdited(int n, const QJsonObject &message);
+	void applyDeleted(int n, MsgId id);
+	void sendToBackend(
+		not_null<History*> history,
+		const QString &text,
+		const QJsonArray &files,
+		MsgId replyTo);
+	[[nodiscard]] QString tempUploadPath(const QString &name) const;
 	void ensureFilter();
 
 	void requestHistory(int n);
@@ -73,6 +97,7 @@ private:
 	base::flat_set<int> _historyLoaded;          // история уже в AyuGram
 	base::flat_set<int> _historyRequested;       // запросили, ждём ответа
 	base::flat_map<QString, PendingSend> _pending; // nonce -> отправка
+	base::flat_map<int, MsgId> _readSent;          // n -> до чего отметили прочтение
 	rpl::lifetime _lifetime;
 
 };
@@ -87,6 +112,10 @@ private:
 [[nodiscard]] bool HandleSendFiles(
 	const Ui::PreparedList &list,
 	const Api::SendAction &action);
+[[nodiscard]] bool HandleSendDocument(
+	const Api::MessageToSend &message,
+	not_null<DocumentData*> document);
+[[nodiscard]] bool HandleSendTyping(not_null<History*> history);
 
 // Подписаться на сессии (вызывается из Discord::Start()).
 void AttachToSessions();
