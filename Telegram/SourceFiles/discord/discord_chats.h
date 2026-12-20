@@ -64,6 +64,9 @@ public:
 	// Догрузка старой истории при прокрутке вверх (из HistoryWidget).
 	void loadOlder(not_null<History*> history);
 
+	// Профиль собеседника (из ApiWrap::requestFullPeer).
+	void requestProfile(not_null<UserData*> user);
+
 	// Перехват «печатает…» (из Api::SendProgressManager).
 	void sendTyping(not_null<History*> history);
 
@@ -104,6 +107,7 @@ private:
 	[[nodiscard]] not_null<UserData*> ensureUser(int n, const QString &name);
 	void applyAvatar(not_null<UserData*> user, const QString &path);
 	void applyChatInfo(int n, const QJsonObject &chat);
+	void applyProfile(const QJsonObject &profile);
 	[[nodiscard]] PhotoData *makePhoto(const QString &path, TimeId date);
 	[[nodiscard]] DocumentData *makeDocument(
 		const QJsonObject &attachment,
@@ -119,6 +123,7 @@ private:
 	base::flat_set<int> _olderRequested;         // ждём старые сообщения
 	base::flat_map<QString, PendingSend> _pending; // nonce -> отправка
 	base::flat_map<int, MsgId> _readSent;          // n -> до чего отметили прочтение
+	base::flat_map<int, crl::time> _profileRequested; // n -> когда запросили профиль
 	rpl::lifetime _lifetime;
 
 };
@@ -141,6 +146,7 @@ private:
 	const QByteArray &ogg,
 	const Api::SendAction &action);
 [[nodiscard]] bool HandleLoadOlder(not_null<History*> history);
+[[nodiscard]] bool HandleRequestFullPeer(not_null<PeerData*> peer);
 [[nodiscard]] bool HandleEditMessage(
 	not_null<HistoryItem*> item,
 	const QString &text);

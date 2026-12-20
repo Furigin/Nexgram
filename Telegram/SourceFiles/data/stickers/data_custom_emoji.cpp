@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/stickers/data_custom_emoji.h"
+#include "discord/discord_emoji.h" // [Nexgram]
 
 #include "apiwrap.h"
 #include "boxes/peers/edit_forum_topic_box.h" // MakeTopicIconEmoji.
@@ -572,6 +573,11 @@ std::unique_ptr<Ui::Text::CustomEmoji> CustomEmojiManager::create(
 		const auto original = data.mid(ForceStaticPrefix().size());
 		return MakeWrappedEmoji<Ui::Text::FirstFrameEmoji>(
 			create(original, std::move(update), tag, sizeOverride));
+	} else if (data.startsWith(Discord::EmojiPrefix())) {
+		// [Nexgram] Кастомное эмодзи Discord — картинка из кэша бэкенда.
+		return Discord::MakeCustomEmoji(
+			data,
+			EmojiSizeFromTag(tag) / style::DevicePixelRatio());
 	} else if (data.startsWith(UserpicEmojiPrefix())) {
 		const auto ratio = style::DevicePixelRatio();
 		const auto size = EmojiSizeFromTag(tag) / ratio;

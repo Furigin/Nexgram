@@ -1304,6 +1304,10 @@ void ApiWrap::requestWallPaper(
 }
 
 void ApiWrap::requestFullPeer(not_null<PeerData*> peer) {
+	// [Nexgram] Профиль Discord-собеседника — из бэкенда, не с сервера.
+	if (Discord::HandleRequestFullPeer(peer)) {
+		return;
+	}
 	if (_fullPeerRequests.contains(peer)) {
 		return;
 	} else if (!peer->isUser() && !peer->barSettings().has_value()) {

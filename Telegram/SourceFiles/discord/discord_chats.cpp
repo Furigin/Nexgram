@@ -2,6 +2,7 @@
 #include "discord/discord_chats.h"
 
 #include "discord/discord_backend.h"
+#include "discord/discord_emoji.h"
 #include "discord/discord_guard.h"
 #include "api/api_common.h"
 #include "base/random.h"
@@ -58,6 +59,41 @@ rpl::lifetime AttachLifetime;
 
 [[nodiscard]] int ChannelNumber(not_null<const PeerData*> peer) {
 	return int(peerToUser(peer->id).bare - kFakeUserBase);
+}
+
+// Кастомные эмодзи Discord: бэкенд присылает, где в тексте ":name:" и id
+// картинки. shift — на сколько сдвинут текст (подпись автора в групповом ЛС).
+void AddDiscordEmoji(
+		TextWithEntities &text,
+		const QJsonArray &emoji,
+		int shift) {
+	auto added = false;
+	for (const auto &value : emoji) {
+		const auto e = value.toObject();
+		const auto offset = e.value(u"offset"_q).toInt() + shift;
+		const auto length = e.value(u"length"_q).toInt();
+		const auto id = e.value(u"emoji_id"_q).toString();
+		if (id.isEmpty()
+			|| offset < 0
+			|| length <= 0
+			|| offset + length > text.text.size()) {
+			continue;
+		}
+		text.entities.push_back(EntityInText(
+			EntityType::CustomEmoji,
+			offset,
+			length,
+			EmojiData(id)));
+		added = true;
+	}
+	if (added) {
+		std::stable_sort(
+			text.entities.begin(),
+			text.entities.end(),
+			[](const EntityInText &a, const EntityInText &b) {
+				return a.offset() < b.offset();
+			});
+	}
 }
 
 // На какое сообщение этого же Discord-чата отвечаем (0 — ни на какое).
@@ -122,6 +158,8 @@ void Chats::handle(const QJsonObject &message) {
 		applyEdited(
 			message.value(u"n"_q).toInt(),
 			message.value(u"msg"_q).toObject());
+	} else if (type == u"profile"_q) {
+		applyProfile(message);
 	} else if (type == u"reactions"_q) {
 		const auto peer = peerFromUser(
 			UserId(FakeUserId(message.value(u"n"_q).toInt())));
@@ -190,6 +228,47 @@ void Chats::applyAvatar(not_null<UserData*> user, const QString &path) {
 	_session->changes().peerUpdated(user, Data::PeerUpdate::Flag::Photo);
 }
 
+void Chats::requestProfile(not_null<UserData*> user) {
+	// Не чаще раза в 10 минут на собеседника (бэкенд ещё и кэширует на час).
+	const auto n = ChannelNumber(user);
+	const auto now = crl::now();
+	const auto i = _profileRequested.find(n);
+	if (i != end(_profileRequested) && now - i->second < 10 * 60 * 1000) {
+		return;
+	}
+	_profileRequested[n] = now;
+	Backend::Instance().send(QJsonObject{
+		{ u"type"_q, u"profile"_q },
+		{ u"n"_q, n },
+	});
+}
+
+void Chats::applyProfile(const QJsonObject &profile) {
+	const auto n = profile.value(u"n"_q).toInt();
+	const auto user = _session->data().user(UserId(FakeUserId(n)));
+	// Всё показываем в поле «О себе»: описание, ник Discord, общие серверы.
+	// Ник не ставим как username — это ник Telegram, ссылка вела бы не туда.
+	auto lines = QStringList();
+	const auto bio = profile.value(u"bio"_q).toString().trimmed();
+	if (!bio.isEmpty()) {
+		lines.push_back(bio);
+	}
+	const auto username = profile.value(u"username"_q).toString();
+	if (!username.isEmpty()) {
+		lines.push_back(u"Discord: @"_q + username);
+	}
+	auto guilds = QStringList();
+	for (const auto &guild : profile.value(u"mutual_guilds"_q).toArray()) {
+		guilds.push_back(guild.toString());
+	}
+	if (!guilds.isEmpty()) {
+		lines.push_back(u"Общие серверы: "_q + guilds.join(u", "_q));
+	}
+	if (user->setAbout(lines.join(u"\n\n"_q))) {
+		_session->changes().peerUpdated(user, Data::PeerUpdate::Flag::About);
+	}
+}
+
 void Chats::applyChats(const QJsonArray &chats) {
 	auto preloaded = 0;
 	for (const auto &value : chats) {
@@ -237,8 +316,11 @@ HistoryItem *Chats::makeItem(
 	// поэтому подписываем автора в тексте.
 	const auto n = ChannelNumber(history->peer);
 	const auto group = _isGroup.find(n);
+	auto shift = 0;
 	if (!out && group != end(_isGroup) && group->second) {
-		text = message.value(u"author_name"_q).toString() + u": "_q + text;
+		const auto prefix = message.value(u"author_name"_q).toString() + u": "_q;
+		shift = prefix.size();
+		text = prefix + text;
 	}
 	const auto date = TimeId(message.value(u"date"_q).toInteger());
 
@@ -278,6 +360,10 @@ HistoryItem *Chats::makeItem(
 	}
 	auto textWithEntities = TextWithEntities{ text };
 	TextUtilities::ParseEntities(textWithEntities, TextParseLinks);
+	AddDiscordEmoji(
+		textWithEntities,
+		message.value(u"emoji"_q).toArray(),
+		shift);
 
 	auto flags = MessageFlags();
 	if (out) {
@@ -728,6 +814,7 @@ void Chats::applyEdited(int n, const QJsonObject &message) {
 	}
 	auto text = TextWithEntities{ message.value(u"text"_q).toString() };
 	TextUtilities::ParseEntities(text, TextParseLinks);
+	AddDiscordEmoji(text, message.value(u"emoji"_q).toArray(), 0);
 	item->setText(text);
 	_session->data().requestItemTextRefresh(item);
 }
@@ -912,6 +999,16 @@ bool HandleLoadOlder(not_null<History*> history) {
 	}
 	if (const auto chats = Find(&history->session())) {
 		chats->loadOlder(history);
+	}
+	return true;
+}
+
+bool HandleRequestFullPeer(not_null<PeerData*> peer) {
+	if (!IsDiscordPeer(peer)) {
+		return false;
+	}
+	if (const auto chats = Find(&peer->session())) {
+		chats->requestProfile(peer->asUser());
 	}
 	return true;
 }
