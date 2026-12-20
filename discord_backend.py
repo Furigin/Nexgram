@@ -176,6 +176,21 @@ async def run_fake() -> None:
             history.append(mine)
             send({"type": "sent", "nonce": msg.get("nonce"), "id": mine["id"],
                   "discord_id": mine["discord_id"], "date": mine["date"]})
+            # Команды для проверки форка без Discord:
+            #   /edit   — собеседник редактирует своё последнее сообщение
+            #   /delete — собеседник удаляет своё последнее сообщение
+            text = msg.get("text", "").strip()
+            theirs = [m for m in history if not m["out"]]
+            if text in ("/edit", "/delete") and theirs:
+                last = theirs[-1]
+                await asyncio.sleep(1)
+                if text == "/edit":
+                    last["text"] = last["text"] + " (изменено)"
+                    send({"type": "edited", "n": msg["n"], "msg": last})
+                else:
+                    history.remove(last)
+                    send({"type": "deleted", "n": msg["n"], "id": last["id"]})
+                return
             send({"type": "typing", "n": msg["n"], "author_name": "Тестовый собеседник"})
             await asyncio.sleep(1)
             files = msg.get("files") or []
@@ -225,6 +240,9 @@ async def run_discord() -> None:
     # сразу 15 историй, и залп из 15 запросов к Discord — лишний риск.
     history_lock = asyncio.Lock()
     HISTORY_GAP = 1.0
+
+    typing_sent: dict[int, float] = {}  # n -> когда последний раз слали «печатает»
+    TYPING_GAP = 8
     ready = asyncio.Event()
     # nonce отправленных из AyuGram сообщений: их on_message не пересылаем обратно
     pending_nonces: dict[int, str] = {}
@@ -281,8 +299,21 @@ async def run_discord() -> None:
                 log.warning("Вложение %s не скачалось: %s", att.filename, e)
             attachments.append(item)
         text = message.content
-        if message.stickers:
-            text += "".join(f"\n[стикер: {s.name}]" for s in message.stickers)
+        for st in message.stickers:
+            fmt = getattr(st.format, "name", "")
+            if fmt in ("png", "apng", "gif"):
+                ext = "gif" if fmt == "gif" else "png"
+                path = CACHE_DIR / f"sticker_{st.id}.{ext}"
+                try:
+                    if not path.exists():
+                        path.write_bytes(await st.read())
+                    attachments.append({"path": str(path), "name": f"{st.name}.{ext}",
+                                        "mime": f"image/{ext}", "size": path.stat().st_size,
+                                        "sticker": True})
+                    continue
+                except Exception as e:
+                    log.warning("Стикер %s не скачался: %s", st.name, e)
+            text += f"\n[стикер: {st.name}]"  # lottie и всё, что не скачалось
         lid = local_id(message.id)
         known_ids[lid] = message.id
         reply = message.reference.message_id if message.reference else None
@@ -382,6 +413,20 @@ async def run_discord() -> None:
             await asyncio.sleep(READ_GAP)
 
     @client.event
+    async def on_message_edit(before, after):
+        if not is_dm(after.channel) or before.content == after.content:
+            return
+        send({"type": "edited", "n": numbers.get(after.channel.id),
+              "msg": await to_msg(after, download=False)})
+
+    @client.event
+    async def on_raw_message_delete(payload):
+        ch = client.get_channel(payload.channel_id)
+        if ch is None or not is_dm(ch):
+            return
+        send({"type": "deleted", "n": numbers.get(ch.id), "id": local_id(payload.message_id)})
+
+    @client.event
     async def on_typing(channel, user, when):
         if not is_dm(channel) or user.id == client.user.id:
             return
@@ -425,12 +470,31 @@ async def run_discord() -> None:
                 dc_nonce = str(int(time.time() * 1000) - DISCORD_EPOCH_MS << 22)
                 pending_nonces[dc_nonce] = msg.get("nonce")
                 files = [discord.File(p) for p in msg.get("files", [])]
-                sent = await ch.send(msg.get("text") or None, files=files or None, nonce=dc_nonce)
+                reference = None
+                if msg.get("reply_to"):
+                    sf = known_ids.get(msg["reply_to"])
+                    if sf:
+                        reference = discord.MessageReference(
+                            message_id=sf, channel_id=ch.id, fail_if_not_exists=False)
+                sent = await ch.send(msg.get("text") or None, files=files or None,
+                                     nonce=dc_nonce, reference=reference)
                 for f in files:
                     f.close()
                 full = await to_msg(sent)
                 send({"type": "sent", "nonce": msg.get("nonce"), "id": full["id"],
                       "discord_id": full["discord_id"], "date": full["date"], "msg": full})
+
+            elif t == "typing":
+                # Не чаще раза в TYPING_GAP секунд на канал: индикатор в Discord
+                # и так держится ~10 секунд.
+                n = msg["n"]
+                now = time.time()
+                if now - typing_sent.get(n, 0) < TYPING_GAP:
+                    return
+                typing_sent[n] = now
+                ch = await channel_by_n(n)
+                if ch is not None:
+                    await ch.typing()
 
             elif t == "read":
                 if not sync_read or time.time() < read_state["paused_until"]:
