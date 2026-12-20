@@ -1,0 +1,548 @@
+// Nexgram: кастомизация профилей. См. nexgram_profiles.h.
+#include "nexgram/nexgram_profiles.h"
+
+#include "discord/discord_backend.h"
+#include "base/call_delayed.h"
+#include "core/application.h"
+#include "data/data_changes.h"
+#include "data/data_peer.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
+#include "dialogs/dialogs_indexed_list.h"
+#include "dialogs/dialogs_main_list.h"
+#include "dialogs/dialogs_row.h"
+#include "history/history.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
+#include "main/main_session.h"
+#include "settings.h"
+#include "ui/image/image_location.h"
+
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtGui/QImage>
+
+namespace Nexgram {
+namespace {
+
+constexpr auto kRequestAgain = 10 * 60 * crl::time(1000);
+constexpr auto kStartupFetchDelay = 15 * crl::time(1000);
+constexpr auto kMaxStartupFetch = 200;
+
+base::flat_map<not_null<Main::Session*>, std::unique_ptr<Profiles>> All;
+rpl::lifetime AttachLifetime;
+
+[[nodiscard]] QString StoragePath() {
+	return cWorkingDir() + u"tdata/nexgram/profiles.json"_q;
+}
+
+[[nodiscard]] DocumentId ReadId(const QJsonValue &value) {
+	return DocumentId(value.toString().toULongLong());
+}
+
+[[nodiscard]] PhotoId AvatarPhotoId(const QByteArray &png) {
+	return PhotoId(qHash(png, 0x7E57) | 1ULL);
+}
+
+} // namespace
+
+// --- ProfileStyle -----------------------------------------------------------
+
+bool ProfileStyle::empty() const {
+	return name.isEmpty()
+		&& suffix.isEmpty()
+		&& about.isEmpty()
+		&& cardHtml.isEmpty()
+		&& !emojiStatus
+		&& !backgroundEmoji
+		&& !profileBackgroundEmoji
+		&& color < 0
+		&& profileColor < 0
+		&& !premium
+		&& avatar.isEmpty();
+}
+
+QJsonObject ProfileStyle::toJson() const {
+	auto result = QJsonObject{ { u"v"_q, 1 } };
+	const auto put = [&](const QString &key, const QString &value) {
+		if (!value.isEmpty()) {
+			result.insert(key, value);
+		}
+	};
+	put(u"name"_q, name);
+	put(u"suffix"_q, suffix);
+	put(u"about"_q, about);
+	put(u"card_html"_q, cardHtml);
+	// ID документов — строкой: в JSON-числе 64-битные ID теряют точность.
+	if (emojiStatus) {
+		result.insert(u"emoji_status"_q, QString::number(emojiStatus));
+	}
+	if (backgroundEmoji) {
+		result.insert(u"bg_emoji"_q, QString::number(backgroundEmoji));
+	}
+	if (profileBackgroundEmoji) {
+		result.insert(
+			u"profile_bg_emoji"_q,
+			QString::number(profileBackgroundEmoji));
+	}
+	if (color >= 0) {
+		result.insert(u"color"_q, color);
+	}
+	if (profileColor >= 0) {
+		result.insert(u"profile_color"_q, profileColor);
+	}
+	if (premium) {
+		result.insert(u"premium"_q, true);
+	}
+	if (!avatar.isEmpty()) {
+		result.insert(u"avatar"_q, QString::fromLatin1(avatar.toBase64()));
+	}
+	return result;
+}
+
+ProfileStyle ProfileStyle::FromJson(const QJsonObject &json) {
+	auto result = ProfileStyle();
+	// Ограничения на размеры — чужие данные приходят с сервера.
+	result.name = json.value(u"name"_q).toString().left(64);
+	result.suffix = json.value(u"suffix"_q).toString().left(32);
+	result.about = json.value(u"about"_q).toString().left(1000);
+	result.cardHtml = json.value(u"card_html"_q).toString().left(20000);
+	result.emojiStatus = ReadId(json.value(u"emoji_status"_q));
+	result.backgroundEmoji = ReadId(json.value(u"bg_emoji"_q));
+	result.profileBackgroundEmoji = ReadId(json.value(u"profile_bg_emoji"_q));
+	const auto color = json.value(u"color"_q).toInt(-1);
+	result.color = (color >= 0 && color <= 20) ? color : -1;
+	const auto profileColor = json.value(u"profile_color"_q).toInt(-1);
+	result.profileColor = (profileColor >= 0 && profileColor <= 15)
+		? profileColor
+		: -1;
+	result.premium = json.value(u"premium"_q).toBool();
+	const auto avatar = QByteArray::fromBase64(
+		json.value(u"avatar"_q).toString().toLatin1());
+	if (avatar.size() <= 300 * 1024) {
+		result.avatar = avatar;
+	}
+	return result;
+}
+
+// --- Оригиналы (чтобы вернуть всё как было) ----------------------------------
+
+struct Profiles::Original {
+	// Что было у пользователя до оформления (обновляется, если сервер
+	// присылает новое значение поверх нашего).
+	QString first;
+	QString last;
+	EmojiStatusId status;
+	uint8 color = 0;
+	DocumentId background = 0;
+	std::optional<uint8> profileColor;
+	DocumentId profileBackground = 0;
+	QString about;
+	bool premium = false;
+	PhotoId photoId = 0;
+	ImageLocation photo;
+	bool photoVideo = false;
+
+	// Что мы поставили последним (чтобы отличить своё от серверного).
+	QString appliedName;
+	DocumentId appliedStatus = 0;
+	QString appliedAbout;
+	PhotoId appliedPhoto = 0;
+};
+
+// --- Profiles ------------------------------------------------------------------
+
+Profiles::Profiles(not_null<Main::Session*> session) : _session(session) {
+	load();
+
+	// После любого обновления пользователя с сервера — накладываем снова.
+	using Flag = Data::PeerUpdate::Flag;
+	_session->changes().peerUpdates(
+		Flag::Name
+		| Flag::Photo
+		| Flag::About
+		| Flag::EmojiStatus
+		| Flag::Color
+		| Flag::ColorProfile
+		| Flag::BackgroundEmoji
+	) | rpl::on_next([=](const Data::PeerUpdate &update) {
+		if (const auto user = update.peer->asUser()) {
+			if (style(peerToUser(user->id))) {
+				apply(user);
+			}
+		}
+	}, _lifetime);
+
+	Discord::Backend::Instance().messages(
+	) | rpl::on_next([=](const QJsonObject &message) {
+		handleBackend(message);
+	}, _lifetime);
+
+	applyAll();
+
+	// Чуть погодя — подтягиваем с сервера оформление собеседников из списка
+	// чатов (если синхронизация настроена — иначе бэкенд просто промолчит).
+	base::call_delayed(kStartupFetchDelay, _session, [=] {
+		auto ids = std::vector<UserId>();
+		for (const auto &row : _session->data().chatsList()->indexed()->all()) {
+			if (const auto history = row->history()) {
+				if (const auto user = history->peer->asUser()) {
+					ids.push_back(peerToUser(user->id));
+					if (int(ids.size()) >= kMaxStartupFetch) {
+						break;
+					}
+				}
+			}
+		}
+		ids.push_back(_session->userId());
+		requestSynced(ids);
+	});
+}
+
+Profiles::~Profiles() = default;
+
+Profiles *Profiles::Find(not_null<Main::Session*> session) {
+	const auto i = All.find(session);
+	return (i != end(All)) ? i->second.get() : nullptr;
+}
+
+std::optional<ProfileStyle> Profiles::style(UserId id) const {
+	if (const auto i = _local.find(id); i != end(_local)) {
+		return i->second;
+	} else if (const auto j = _synced.find(id); j != end(_synced)) {
+		return j->second;
+	} else if (id == _session->userId() && !_own.empty()) {
+		return _own;
+	}
+	return std::nullopt;
+}
+
+ProfileStyle Profiles::local(UserId id) const {
+	const auto i = _local.find(id);
+	return (i != end(_local)) ? i->second : ProfileStyle();
+}
+
+void Profiles::setLocal(UserId id, ProfileStyle style) {
+	if (style.empty()) {
+		_local.remove(id);
+	} else {
+		_local[id] = std::move(style);
+	}
+	save();
+	if (const auto user = _session->data().userLoaded(id)) {
+		apply(user);
+	}
+	_updated.fire_copy(id);
+}
+
+ProfileStyle Profiles::own() const {
+	return _own;
+}
+
+void Profiles::setOwn(ProfileStyle style) {
+	_own = std::move(style);
+	save();
+	const auto self = _session->user();
+	apply(self);
+	_updated.fire_copy(peerToUser(self->id));
+	Discord::Backend::Instance().send(QJsonObject{
+		{ u"type"_q, u"nex_publish"_q },
+		{ u"style"_q, _own.toJson() },
+	});
+}
+
+void Profiles::setSynced(UserId id, ProfileStyle style) {
+	if (style.empty()) {
+		_synced.remove(id);
+	} else {
+		_synced[id] = std::move(style);
+	}
+	save();
+	if (const auto user = _session->data().userLoaded(id)) {
+		apply(user);
+	}
+	_updated.fire_copy(id);
+}
+
+rpl::producer<UserId> Profiles::updated() const {
+	return _updated.events();
+}
+
+void Profiles::requestSynced(const std::vector<UserId> &ids) {
+	const auto now = crl::now();
+	auto list = QJsonArray();
+	for (const auto id : ids) {
+		auto &when = _requested[id];
+		if (when && now - when < kRequestAgain) {
+			continue;
+		}
+		when = now;
+		list.push_back(QString::number(id.bare));
+	}
+	if (!list.isEmpty()) {
+		Discord::Backend::Instance().send(QJsonObject{
+			{ u"type"_q, u"nex_fetch"_q },
+			{ u"ids"_q, list },
+		});
+	}
+}
+
+void Profiles::handleBackend(const QJsonObject &message) {
+	if (message.value(u"type"_q).toString() != u"nex_styles"_q) {
+		return;
+	}
+	// Ответ приходит пачкой (до сотен пользователей): меняем только то,
+	// что действительно поменялось, и сохраняем файл один раз.
+	const auto styles = message.value(u"styles"_q).toObject();
+	auto changed = std::vector<UserId>();
+	for (auto i = styles.begin(); i != styles.end(); ++i) {
+		const auto id = UserId(i.key().toULongLong());
+		if (!id || id == _session->userId()) {
+			continue; // своё храним как own
+		}
+		const auto style = ProfileStyle::FromJson(i.value().toObject());
+		const auto was = _synced.find(id);
+		const auto had = (was != end(_synced));
+		if (style.empty()) {
+			if (!had) {
+				continue;
+			}
+			_synced.erase(was);
+		} else if (had && was->second.toJson() == style.toJson()) {
+			continue;
+		} else {
+			_synced[id] = style;
+		}
+		changed.push_back(id);
+	}
+	if (changed.empty()) {
+		return;
+	}
+	save();
+	for (const auto id : changed) {
+		if (const auto user = _session->data().userLoaded(id)) {
+			apply(user);
+		}
+		_updated.fire_copy(id);
+	}
+}
+
+void Profiles::load() {
+	auto file = QFile(StoragePath());
+	if (!file.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	const auto json = QJsonDocument::fromJson(file.readAll()).object();
+	const auto readMap = [&](const QString &key, auto &map) {
+		const auto object = json.value(key).toObject();
+		for (auto i = object.begin(); i != object.end(); ++i) {
+			const auto id = UserId(i.key().toULongLong());
+			if (id) {
+				map[id] = ProfileStyle::FromJson(i.value().toObject());
+			}
+		}
+	};
+	readMap(u"local"_q, _local);
+	readMap(u"synced"_q, _synced);
+	_own = ProfileStyle::FromJson(json.value(u"own"_q).toObject());
+}
+
+void Profiles::save() const {
+	const auto writeMap = [](const auto &map) {
+		auto object = QJsonObject();
+		for (const auto &[id, style] : map) {
+			object.insert(QString::number(id.bare), style.toJson());
+		}
+		return object;
+	};
+	const auto json = QJsonObject{
+		{ u"local"_q, writeMap(_local) },
+		{ u"synced"_q, writeMap(_synced) },
+		{ u"own"_q, _own.toJson() },
+	};
+	QDir().mkpath(cWorkingDir() + u"tdata/nexgram"_q);
+	auto file = QFile(StoragePath());
+	if (file.open(QIODevice::WriteOnly)) {
+		file.write(QJsonDocument(json).toJson(QJsonDocument::Compact));
+	}
+}
+
+void Profiles::applyAll() {
+	auto ids = std::vector<UserId>();
+	for (const auto &[id, style] : _local) {
+		ids.push_back(id);
+	}
+	for (const auto &[id, style] : _synced) {
+		ids.push_back(id);
+	}
+	ids.push_back(_session->userId());
+	for (const auto id : ids) {
+		if (const auto user = _session->data().userLoaded(id)) {
+			apply(user);
+		}
+	}
+}
+
+void Profiles::apply(not_null<UserData*> user) {
+	const auto id = peerToUser(user->id);
+	const auto maybe = style(id);
+	auto &original = _originals[id];
+	if (!original) {
+		if (!maybe) {
+			return; // не оформлен и никогда не был
+		}
+		original = std::make_unique<Original>();
+		original->first = user->firstName;
+		original->last = user->lastName;
+		original->status = user->emojiStatusId();
+		original->color = user->colorIndex();
+		original->background = user->backgroundEmojiId();
+		original->profileColor = user->colorProfileIndex();
+		original->profileBackground = user->profileBackgroundEmojiId();
+		original->about = user->about();
+		original->premium = user->isPremium();
+		original->photoId = user->userpicPhotoId();
+		original->photo = user->userpicLocation();
+		original->photoVideo = user->userpicHasVideo();
+	}
+	const auto o = original.get();
+	const auto s = maybe.value_or(ProfileStyle());
+	using Flag = Data::PeerUpdate::Flag;
+	auto flags = Data::PeerUpdate::Flags();
+
+	// Имя (+ символы после него).
+	if (user->name() != o->appliedName && !o->appliedName.isEmpty()) {
+		// Сервер прислал новое имя поверх нашего — это новый оригинал.
+		o->first = user->firstName;
+		o->last = user->lastName;
+	}
+	const auto originalName = o->last.isEmpty()
+		? o->first
+		: (o->first + ' ' + o->last);
+	const auto wantName = (s.name.isEmpty() ? originalName : s.name)
+		+ (s.suffix.isEmpty() ? QString() : (' ' + s.suffix));
+	if (user->name() != wantName) {
+		user->setName(
+			wantName,
+			QString(),
+			user->nameOrPhone,
+			user->username());
+		flags |= Flag::Name;
+	}
+	o->appliedName = (wantName == originalName) ? QString() : wantName;
+
+	// Эмодзи-статус.
+	const auto currentStatus = user->emojiStatusId().documentId;
+	if (currentStatus != o->appliedStatus) {
+		o->status = user->emojiStatusId();
+	}
+	const auto wantStatus = s.emojiStatus
+		? EmojiStatusId{ .documentId = s.emojiStatus }
+		: o->status;
+	if (user->emojiStatusId().documentId != wantStatus.documentId) {
+		user->setEmojiStatus(wantStatus);
+		flags |= Flag::EmojiStatus;
+	}
+	o->appliedStatus = wantStatus.documentId;
+
+	// Цвета и узоры.
+	if (user->changeColorIndex(
+			s.color >= 0 ? uint8(s.color) : o->color)) {
+		flags |= Flag::Color;
+	}
+	if (user->changeBackgroundEmojiId(
+			s.backgroundEmoji ? s.backgroundEmoji : o->background)) {
+		flags |= Flag::BackgroundEmoji;
+	}
+	const auto profileColor = (s.profileColor >= 0)
+		? std::optional<uint8>(uint8(s.profileColor))
+		: o->profileColor;
+	if (profileColor
+		? user->changeColorProfileIndex(*profileColor)
+		: user->clearColorProfileIndex()) {
+		flags |= Flag::ColorProfile;
+	}
+	if (user->changeProfileBackgroundEmojiId(s.profileBackgroundEmoji
+			? s.profileBackgroundEmoji
+			: o->profileBackground)) {
+		flags |= Flag::ColorProfile;
+	}
+
+	// Значок Premium (только отображение).
+	const auto wantPremium = s.premium || o->premium;
+	if (wantPremium != user->isPremium()) {
+		if (wantPremium) {
+			user->addFlags(UserDataFlag::Premium);
+		} else {
+			user->removeFlags(UserDataFlag::Premium);
+		}
+		flags |= Flag::Name;
+	}
+
+	// «О себе».
+	if (user->about() != o->appliedAbout && !o->appliedAbout.isEmpty()) {
+		o->about = user->about();
+	}
+	const auto wantAbout = s.about.isEmpty() ? o->about : s.about;
+	if (user->setAbout(wantAbout)) {
+		flags |= Flag::About;
+	}
+	o->appliedAbout = s.about.isEmpty() ? QString() : wantAbout;
+
+	// Аватарка — картинка прямо в памяти, как у собеседников Discord.
+	if (user->userpicPhotoId() != o->appliedPhoto && o->appliedPhoto) {
+		o->photoId = user->userpicPhotoId();
+		o->photo = user->userpicLocation();
+		o->photoVideo = user->userpicHasVideo();
+	}
+	if (!s.avatar.isEmpty()) {
+		const auto photoId = AvatarPhotoId(s.avatar);
+		if (user->userpicPhotoId() != photoId) {
+			const auto image = QImage::fromData(s.avatar);
+			if (!image.isNull()) {
+				user->setUserpic(
+					photoId,
+					ImageLocation(
+						{ .data = InMemoryLocation{ .bytes = s.avatar } },
+						image.width(),
+						image.height()),
+					false);
+				flags |= Flag::Photo;
+			}
+		}
+		o->appliedPhoto = photoId;
+	} else if (o->appliedPhoto) {
+		user->setUserpic(o->photoId, o->photo, o->photoVideo);
+		o->appliedPhoto = 0;
+		flags |= Flag::Photo;
+	}
+
+	if (flags) {
+		_session->changes().peerUpdated(user, flags);
+	}
+	if (!maybe) {
+		_originals.remove(id); // всё вернули — оригинал больше не нужен
+	}
+}
+
+void AttachToSessions() {
+	Core::App().domain().activeValue(
+	) | rpl::map([](Main::Account *account) {
+		return account
+			? account->sessionValue()
+			: rpl::single<Main::Session*>(nullptr);
+	}) | rpl::flatten_latest(
+	) | rpl::on_next([](Main::Session *session) {
+		if (!session || Profiles::Find(session)) {
+			return;
+		}
+		All.emplace(session, std::make_unique<Profiles>(session));
+		session->lifetime().add([=] {
+			All.remove(session);
+		});
+	}, AttachLifetime);
+}
+
+} // namespace Nexgram

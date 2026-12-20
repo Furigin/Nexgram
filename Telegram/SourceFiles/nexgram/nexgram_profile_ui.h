@@ -1,0 +1,36 @@
+// Nexgram: интерфейс кастомизации профилей.
+//   * блок в профиле пользователя: HTML-карточка + кнопка «Оформление»;
+//   * окно оформления (своего профиля или любого пользователя, локально);
+//   * окно синхронизации оформлений через сервер Nexgram.
+#pragma once
+
+class UserData;
+
+namespace Ui {
+class GenericBox;
+class VerticalBlocks;
+} // namespace Ui
+
+namespace Window {
+class SessionController;
+} // namespace Window
+
+namespace Nexgram {
+
+// Добавить в профиль пользователя карточку и кнопку «Оформление (Nexgram)».
+void AddProfileBlock(
+	Ui::VerticalBlocks &blocks,
+	not_null<Window::SessionController*> controller,
+	not_null<UserData*> user);
+
+// Окно оформления. Для себя — твоё оформление (публикуется на сервер),
+// для других — локальное (видишь только ты).
+void StyleBox(
+	not_null<Ui::GenericBox*> box,
+	not_null<Window::SessionController*> controller,
+	not_null<UserData*> user);
+
+// Окно синхронизации: адрес сервера, подтверждение через бота.
+void SyncBox(not_null<Ui::GenericBox*> box);
+
+} // namespace Nexgram

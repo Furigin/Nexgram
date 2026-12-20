@@ -5,6 +5,8 @@
 //
 // Copyright @Radolyn, 2026
 #include "ayu/ui/settings/settings_main.h"
+#include "nexgram/nexgram_profile_ui.h" // [Nexgram]
+#include "main/main_session.h" // [Nexgram]
 #include "discord/discord_account_box.h" // [Nexgram]
 #include "ui/layers/generic_box.h" // [Nexgram]
 
@@ -118,6 +120,26 @@ void BuildCategories(SectionBuilder &builder) {
 			.label = Discord::AccountLabel(),
 			.onClick = [=] {
 				controller->show(Box(Discord::AccountBox));
+			},
+		});
+		// [Nexgram] Своё оформление профиля и его синхронизация.
+		builder.addButton({
+			.id = u"nexgram/style"_q,
+			.title = rpl::single(u"Моё оформление (Nexgram)"_q),
+			.icon = { &st::menuIconPalette },
+			.onClick = [=] {
+				controller->show(Box(
+					Nexgram::StyleBox,
+					controller,
+					controller->session().user()));
+			},
+		});
+		builder.addButton({
+			.id = u"nexgram/sync"_q,
+			.title = rpl::single(u"Синхронизация оформления"_q),
+			.icon = { &st::menuIconShowAll },
+			.onClick = [=] {
+				controller->show(Box(Nexgram::SyncBox));
 			},
 		});
 	}

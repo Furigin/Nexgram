@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/profile/info_profile_actions.h"
+#include "nexgram/nexgram_profile_ui.h" // [Nexgram]
 
 #include "api/api_blocked_peers.h"
 #include "api/api_chat_participants.h"
@@ -2974,6 +2975,13 @@ void DetailsFiller::buildBlocks() {
 		addCommunityHiddenNote();
 	}
 	_blocks.add(makeInfo());
+	if (const auto user = _sublist ? nullptr : _peer->asUser()) {
+		// [Nexgram] Карточка профиля и кнопка «Оформление».
+		Nexgram::AddProfileBlock(
+			_blocks,
+			_controller->parentController(),
+			user);
+	}
 	if (const auto user = _peer->asUser()) {
 		_blocks.add(makeAddAsContact(user));
 		addBotVerify();

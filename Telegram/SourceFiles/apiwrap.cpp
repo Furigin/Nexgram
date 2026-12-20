@@ -4540,7 +4540,7 @@ void ApiWrap::sendVoiceMessage(
 		std::shared_ptr<Media::Encode::VideoSource> videoSource,
 		const SendAction &action) {
 	// [Discord fork] Голосовое в Discord-чат — файлом через бэкенд.
-	if (Discord::HandleSendVoice(result, action)) {
+	if (Discord::HandleSendVoice(result, waveform, duration, video, action)) {
 		return;
 	}
 	auto scheduledAction = action;

@@ -2,6 +2,7 @@
 #include "discord/discord_backend.h"
 
 #include "discord/discord_chats.h"
+#include "nexgram/nexgram_profiles.h"
 #include "discord/discord_guard.h"
 
 #include "settings.h" // cWorkingDir()
@@ -258,6 +259,7 @@ void Start() {
 	SelfTestGuard();
 	Backend::Instance().start();
 	AttachToSessions();
+	Nexgram::AttachToSessions(); // кастомизация профилей
 }
 
 } // namespace Discord

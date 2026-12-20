@@ -8,6 +8,8 @@
 // выдаёт бэкенд (время в мс + счётчик, 51 бит, < ServerMaxMsgId).
 #pragma once
 
+#include "data/data_types.h" // VoiceWaveform
+
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
 
@@ -58,7 +60,10 @@ public:
 	// Перехват отправки голосового (из ApiWrap::sendVoiceMessage).
 	void sendVoice(
 		not_null<History*> history,
-		const QByteArray &ogg,
+		const QByteArray &data,
+		const VoiceWaveform &waveform,
+		crl::time duration,
+		bool video,
 		MsgId replyTo);
 
 	// Догрузка старой истории при прокрутке вверх (из HistoryWidget).
@@ -99,7 +104,7 @@ private:
 		const QString &text,
 		const QJsonArray &files,
 		MsgId replyTo,
-		bool voice = false);
+		const QJsonObject &voice = QJsonObject());
 	[[nodiscard]] QString tempUploadPath(const QString &name) const;
 	void ensureFilter();
 
@@ -143,7 +148,10 @@ private:
 	not_null<DocumentData*> document);
 [[nodiscard]] bool HandleSendTyping(not_null<History*> history);
 [[nodiscard]] bool HandleSendVoice(
-	const QByteArray &ogg,
+	const QByteArray &data,
+	const VoiceWaveform &waveform,
+	crl::time duration,
+	bool video,
 	const Api::SendAction &action);
 [[nodiscard]] bool HandleLoadOlder(not_null<History*> history);
 [[nodiscard]] bool HandleRequestFullPeer(not_null<PeerData*> peer);

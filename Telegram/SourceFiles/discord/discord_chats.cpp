@@ -664,7 +664,7 @@ void Chats::sendToBackend(
 		const QString &text,
 		const QJsonArray &files,
 		MsgId replyTo,
-		bool voice) {
+		const QJsonObject &voice) {
 	if (text.trimmed().isEmpty() && files.isEmpty()) {
 		return;
 	}
@@ -683,8 +683,8 @@ void Chats::sendToBackend(
 	if (replyTo) {
 		request.insert(u"reply_to"_q, replyTo.bare);
 	}
-	if (voice) {
-		request.insert(u"voice"_q, true);
+	if (!voice.isEmpty()) {
+		request.insert(u"voice"_q, voice);
 	}
 	Backend::Instance().send(request);
 }
@@ -735,11 +735,37 @@ void Chats::sendDocument(
 	// webm/mp4 — видео. Анимированные TGS (lottie) Discord не умеет.
 	auto name = document->filename();
 	if (const auto sticker = document->sticker()) {
-		if (sticker->isLottie()) {
-			LOG(("Discord: animated (TGS) stickers are not supported."));
+		if (!sticker->isWebm()) {
+			// Discord не умеет TGS, а WebP показывает не везде — шлём PNG.
+			// Для TGS берём готовую статичную миниатюру стикера.
+			const auto media = document->createMediaView();
+			auto image = QImage();
+			if (sticker->isLottie()) {
+				if (const auto thumb = media->thumbnail()) {
+					image = thumb->original();
+				}
+			} else {
+				auto bytes = media->bytes();
+				if (bytes.isEmpty()) {
+					auto f = QFile(document->filepath(true));
+					if (f.open(QIODevice::ReadOnly)) {
+						bytes = f.readAll();
+					}
+				}
+				image = QImage::fromData(bytes);
+			}
+			if (image.isNull()) {
+				LOG(("Discord: sticker image is not loaded yet."));
+				return;
+			}
+			const auto png = tempUploadPath(u"sticker.png"_q);
+			if (!image.save(png, "PNG")) {
+				return;
+			}
+			sendToBackend(history, QString(), QJsonArray{ png }, replyTo);
 			return;
 		}
-		name = sticker->isWebm() ? u"sticker.webm"_q : u"sticker.webp"_q;
+		name = u"sticker.webm"_q;
 	} else if (document->isAnimation() || document->isGifv()) {
 		name = u"animation.mp4"_q;
 	} else if (name.isEmpty()) {
@@ -767,17 +793,35 @@ void Chats::sendDocument(
 
 void Chats::sendVoice(
 		not_null<History*> history,
-		const QByteArray &ogg,
+		const QByteArray &data,
+		const VoiceWaveform &waveform,
+		crl::time duration,
+		bool video,
 		MsgId replyTo) {
-	const auto path = tempUploadPath(u"voice-message.ogg"_q);
+	// Кружочков в Discord нет — уходит видео (mp4), оно играет прямо в чате.
+	const auto path = tempUploadPath(video
+		? u"round-video.mp4"_q
+		: u"voice-message.ogg"_q);
 	auto out = QFile(path);
 	if (!out.open(QIODevice::WriteOnly)) {
-		LOG(("Discord: can't write voice %1").arg(path));
+		LOG(("Discord: can't write %1").arg(path));
 		return;
 	}
-	out.write(ogg);
+	out.write(data);
 	out.close();
-	sendToBackend(history, QString(), QJsonArray{ path }, replyTo, true);
+	if (video) {
+		sendToBackend(history, QString(), QJsonArray{ path }, replyTo);
+		return;
+	}
+	// Голосовое Discord: длительность и волна (0..31, бэкенд растянет).
+	auto wave = QJsonArray();
+	for (const auto value : waveform) {
+		wave.push_back(int(value));
+	}
+	sendToBackend(history, QString(), QJsonArray{ path }, replyTo, QJsonObject{
+		{ u"duration"_q, duration / 1000. },
+		{ u"waveform"_q, wave },
+	});
 }
 
 void Chats::loadOlder(not_null<History*> history) {
@@ -982,13 +1026,24 @@ bool HandleSendReactions(not_null<HistoryItem*> item) {
 	return true;
 }
 
-bool HandleSendVoice(const QByteArray &ogg, const Api::SendAction &action) {
+bool HandleSendVoice(
+		const QByteArray &data,
+		const VoiceWaveform &waveform,
+		crl::time duration,
+		bool video,
+		const Api::SendAction &action) {
 	const auto history = action.history;
 	if (!IsDiscordPeer(history->peer)) {
 		return false;
 	}
 	if (const auto chats = Find(&history->session())) {
-		chats->sendVoice(history, ogg, ReplyToIn(history, action));
+		chats->sendVoice(
+			history,
+			data,
+			waveform,
+			duration,
+			video,
+			ReplyToIn(history, action));
 	}
 	return true;
 }
