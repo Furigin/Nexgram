@@ -15,6 +15,7 @@ AyuGram сам запускает этот скрипт (QProcess) и общае
 """
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -295,14 +296,28 @@ async def run_discord() -> None:
         """
         attachments = []
         for att in message.attachments:
-            item = {"name": att.filename, "url": att.url,
-                    "mime": att.content_type or "", "size": att.size}
+            mime = att.content_type or ""
+            item = {"name": att.filename, "url": att.url, "mime": mime, "size": att.size}
+            is_voice = att.is_voice_message()
+            if is_voice:
+                item["kind"] = "voice"
+                item["duration"] = int(att.duration or 0)
+                item["waveform"] = list(base64.b64decode(att.waveform)) if att.waveform else []
+            elif mime.startswith("image/"):
+                item["kind"] = "image"
+            elif mime.startswith("video/"):
+                item["kind"] = "video"
+            else:
+                item["kind"] = "file"
             path = CACHE_DIR / f"{message.id}_{att.filename}"
-            # Картинки качаем всегда (AyuGram покажет их как фото), но не больше 8 МБ.
-            # Остальные файлы — только для новых сообщений.
-            is_image = (att.content_type or "").startswith("image/") and att.size <= 8 * 1024 * 1024
+            # Что качаем:
+            #  - картинки (до 8 МБ) и голосовые — всегда, даже для истории;
+            #  - остальное (видео, файлы до 25 МБ) — только для новых сообщений,
+            #    в истории будет ссылка (иначе при запуске качались бы гигабайты).
+            small_always = (item["kind"] == "image" and att.size <= 8 * 1024 * 1024) or is_voice
+            fits = att.size <= 25 * 1024 * 1024
             try:
-                if (download or is_image) and not path.exists():
+                if ((download and fits) or small_always) and not path.exists():
                     path.write_bytes(await att.read())
                 if path.exists():
                     item["path"] = str(path)
@@ -528,7 +543,8 @@ async def run_discord() -> None:
                 # Свой nonce для Discord: по нему on_message узнает наше же сообщение
                 dc_nonce = str(int(time.time() * 1000) - DISCORD_EPOCH_MS << 22)
                 pending_nonces[dc_nonce] = msg.get("nonce")
-                files = [discord.File(p) for p in msg.get("files", [])]
+                files = [discord.File(p, filename="voice-message.ogg" if msg.get("voice") else None)
+                         for p in msg.get("files", [])]
                 reference = None
                 if msg.get("reply_to"):
                     sf = known_ids.get(msg["reply_to"])
