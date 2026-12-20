@@ -18,7 +18,7 @@ cd /d C:\TBuild\tdesktop\Telegram
 C:\TBuild\tdesktop\Telegram\configure.bat x64 -D TDESKTOP_API_ID=2040 -D TDESKTOP_API_HASH=b18441a1ff607e10a989891a5462e627
 cmake --build C:\TBuild\tdesktop\out --config Release --target Telegram --parallel 2
 ```
-Результат: `C:\TBuild\tdesktop\out\Release\AyuGram.exe`.
+Результат: `C:\TBuild\tdesktop\out\Release\Nexgram.exe` (форк переименован в Nexgram).
 В этом окружении cmd не ищет программы в текущей папке, поэтому `.bat` вызываем по полному пути.
 
 ## Грабли (и как их обошли)
