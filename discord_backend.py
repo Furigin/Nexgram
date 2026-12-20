@@ -17,6 +17,7 @@ AyuGram сам запускает этот скрипт (QProcess) и общае
 import asyncio
 import base64
 import json
+import re
 import logging
 import os
 import sys
@@ -225,6 +226,14 @@ async def run_fake() -> None:
             send({"type": "message", "n": msg["n"], "msg": echo})
         elif t == "read":
             pass
+        elif t == "search":
+            q = (msg.get("query") or "").lower()
+            found = [m for m in reversed(history) if q and q in m["text"].lower()]
+            send({"type": "search_results", "query": msg.get("query"),
+                  "results": [{"n": n, "msg": m} for m in found[:50]]})
+        elif t == "profile":
+            send({"type": "profile", "n": msg["n"], "username": "test_user",
+                  "bio": "Тестовый собеседник из бэкенда.", "mutual_guilds": ["Тестовый сервер"]})
         elif t == "edit":
             for m in history:
                 if m["id"] == msg.get("id") and m["out"]:
@@ -250,8 +259,10 @@ async def run_client(token: str, attach) -> None:
     обработчик команд от AyuGram и сам клиент (нужен для выхода).
     """
     import discord  # импорт здесь, чтобы тестовый режим работал и без библиотеки
+    from message_store import MessageStore
 
     numbers = ChannelNumbers(CHANNELS_FILE)
+    store = MessageStore(DATA_DIR / "messages.db")
     client = discord.Client()
 
     # Отметки о прочтении (ack). Частые ack — самый заметный признак self-bot,
@@ -275,6 +286,8 @@ async def run_client(token: str, attach) -> None:
 
     typing_sent: dict[int, float] = {}  # n -> когда последний раз слали «печатает»
     REACTION_GAP = 0.5                    # пауза между запросами реакций (лимиты Discord)
+    profile_cache: dict[int, tuple] = {}  # n -> (время, ответ)
+    PROFILE_TTL = 3600
     TYPING_GAP = 8
     ready = asyncio.Event()
     # nonce отправленных из AyuGram сообщений: их on_message не пересылаем обратно
@@ -308,6 +321,37 @@ async def run_client(token: str, attach) -> None:
         except Exception as e:
             log.warning("Аватарка не скачалась: %s", e)
             return None
+
+    EMOJI_RE = re.compile(r"<(a?):(\w{2,32}):(\d{15,21})>")
+
+    async def custom_emoji(text: str) -> tuple[str, list]:
+        """
+        Кастомные эмодзи Discord <:name:id> -> текст ":name:" + пометка, где
+        картинка (смещения в UTF-16, как считает Qt). Картинки — с CDN Discord
+        (не API), кэшируются навсегда.
+        """
+        entities, out, pos = [], [], 0
+        utf16 = 0
+        for m in EMOJI_RE.finditer(text):
+            before = text[pos:m.start()]
+            out.append(before)
+            utf16 += len(before.encode("utf-16-le")) // 2
+            name, emoji_id = m.group(2), m.group(3)
+            path = CACHE_DIR / f"emoji_{emoji_id}.png"
+            if not path.exists():
+                try:
+                    path.write_bytes(await client.http.get_from_cdn(
+                        f"https://cdn.discordapp.com/emojis/{emoji_id}.png?size=64"))
+                except Exception:
+                    path = None
+            alt = f":{name}:"
+            out.append(alt)
+            if path is not None and path.exists():
+                entities.append({"offset": utf16, "length": len(alt), "emoji_id": emoji_id})
+            utf16 += len(alt)
+            pos = m.end()
+        out.append(text[pos:])
+        return "".join(out), entities
 
     async def to_msg(message, download: bool = True) -> dict:
         """
@@ -361,6 +405,7 @@ async def run_client(token: str, attach) -> None:
                 except Exception as e:
                     log.warning("Стикер %s не скачался: %s", st.name, e)
             text += f"\n[стикер: {st.name}]"  # lottie и всё, что не скачалось
+        text, emoji = await custom_emoji(text)
         lid = local_id(message.id)
         known_ids[lid] = message.id
         reply = message.reference.message_id if message.reference else None
@@ -376,6 +421,7 @@ async def run_client(token: str, attach) -> None:
             "attachments": attachments,
             "reply_to": local_id(reply) if reply else None,
             "reactions": reactions,
+            "emoji": emoji,
         }
 
     def reactions_of(message) -> list:
@@ -444,8 +490,10 @@ async def run_client(token: str, attach) -> None:
             return
         if message.nonce is not None and pending_nonces.pop(str(message.nonce), None) is not None:
             return  # это мы отправили из AyuGram, ответ уже ушёл как "sent"
-        send({"type": "message", "n": numbers.get(message.channel.id),
-              "chat": await chat_info(message.channel), "msg": await to_msg(message)})
+        n = numbers.get(message.channel.id)
+        full = await to_msg(message)
+        store.save(n, full)
+        send({"type": "message", "n": n, "chat": await chat_info(message.channel), "msg": full})
 
     async def flush_reads():
         """Отправляет накопленные отметки о прочтении — медленно и по одной."""
@@ -477,19 +525,24 @@ async def run_client(token: str, attach) -> None:
     async def on_message_edit(before, after):
         if not is_dm(after.channel) or before.content == after.content:
             return
-        send({"type": "edited", "n": numbers.get(after.channel.id),
-              "msg": await to_msg(after, download=False)})
+        n = numbers.get(after.channel.id)
+        full = await to_msg(after, download=False)
+        store.save(n, full)
+        send({"type": "edited", "n": n, "msg": full})
 
     @client.event
     async def on_raw_message_delete(payload):
         ch = client.get_channel(payload.channel_id)
         if ch is None or not is_dm(ch):
             return
-        send({"type": "deleted", "n": numbers.get(ch.id), "id": local_id(payload.message_id)})
+        n = numbers.get(ch.id)
+        store.delete(n, local_id(payload.message_id))
+        send({"type": "deleted", "n": n, "id": local_id(payload.message_id)})
 
     async def send_reactions(message):
-        send({"type": "reactions", "n": numbers.get(message.channel.id),
-              "id": local_id(message.id), "reactions": reactions_of(message)})
+        n, lid, reactions = numbers.get(message.channel.id), local_id(message.id), reactions_of(message)
+        store.update(n, lid, reactions=reactions)
+        send({"type": "reactions", "n": n, "id": lid, "reactions": reactions})
 
     @client.event
     async def on_reaction_add(reaction, user):
@@ -538,24 +591,83 @@ async def run_client(token: str, attach) -> None:
                 await send_chats()
 
             elif t == "history":
-                ch = await channel_by_n(msg["n"])
-                if ch is None:
-                    send({"type": "history", "n": msg["n"], "messages": []})
-                    return
-                before = None
-                if msg.get("before_id"):
-                    sf = known_ids.get(msg["before_id"])
-                    if sf is None:  # восстанавливаем примерный snowflake из local id
-                        sf = ((msg["before_id"] >> 12) << 22) | (msg["before_id"] & 0xFFF)
-                    before = discord.Object(id=sf)
+                n = msg["n"]
                 limit = min(int(msg.get("limit", 50)), 100)
-                async with history_lock:
-                    messages = [m async for m in ch.history(limit=limit, before=before)]
-                    await asyncio.sleep(HISTORY_GAP)
-                messages.reverse()  # от старых к новым
-                send({"type": "history", "n": msg["n"],
-                      "messages": [await to_msg(m, download=False) for m in messages
-                                   if m.type in (discord.MessageType.default, discord.MessageType.reply)]})
+                ok_types = (discord.MessageType.default, discord.MessageType.reply)
+
+                async def fetch(**kwargs) -> list:
+                    """Запрос к Discord (по одному за раз, с паузой) + сохранение в базу."""
+                    ch = await channel_by_n(n)
+                    if ch is None:
+                        return []
+                    async with history_lock:
+                        got = [m async for m in ch.history(**kwargs)]
+                        await asyncio.sleep(HISTORY_GAP)
+                    got.sort(key=lambda m: m.id)  # от старых к новым
+                    result = [await to_msg(m, download=False) for m in got if m.type in ok_types]
+                    store.save_many(n, result)
+                    return result
+
+                if msg.get("before_id"):
+                    # Прокрутка вверх: сначала база, Discord — если там кончилось.
+                    result = store.before(n, msg["before_id"], limit)
+                    if len(result) < limit:
+                        oldest = result[0] if result else None
+                        if oldest is not None:
+                            sf = int(oldest["discord_id"])
+                        else:
+                            sf = known_ids.get(msg["before_id"]) or (
+                                ((msg["before_id"] >> 12) << 22) | (msg["before_id"] & 0xFFF))
+                        older = await fetch(limit=limit - len(result), before=discord.Object(id=sf))
+                        result = older + result
+                else:
+                    # Открытие чата: если последнее в базе = последнее в Discord —
+                    # ни одного запроса. Иначе догружаем только новое.
+                    result = store.latest(n, limit)
+                    ch = await channel_by_n(n)
+                    last_sf = int(result[-1]["discord_id"]) if result else 0
+                    if not result:
+                        result = await fetch(limit=limit)
+                    elif ch is not None and (ch.last_message_id or 0) > last_sf:
+                        newer = await fetch(limit=100, after=discord.Object(id=last_sf))
+                        result = (result + newer)[-limit:] if len(newer) < 100 \
+                            else await fetch(limit=limit)
+                for m in result:
+                    known_ids[m["id"]] = int(m["discord_id"])
+                send({"type": "history", "n": n, "messages": result})
+
+            elif t == "profile":
+                # Профиль собеседника — когда его открывают в AyuGram, с кэшем
+                # на час (один запрос к Discord на человека).
+                n = msg["n"]
+                cached = profile_cache.get(n)
+                if cached and time.time() - cached[0] < PROFILE_TTL:
+                    send(cached[1])
+                    return
+                ch = await channel_by_n(n)
+                if not isinstance(ch, discord.DMChannel) or ch.recipient is None:
+                    return
+                user = ch.recipient
+                result = {"type": "profile", "n": n, "username": user.name,
+                          "bio": "", "mutual_guilds": []}
+                try:
+                    profile = await client.fetch_user_profile(user.id, with_mutual_friends=False)
+                    result["bio"] = profile.display_bio or profile.bio or ""
+                    result["mutual_guilds"] = [
+                        mg.guild.name for mg in (profile.mutual_guilds or [])
+                        if mg.guild is not None][:10]
+                except discord.HTTPException as e:
+                    log.warning("Профиль не загрузился: %s", e)
+                profile_cache[n] = (time.time(), result)
+                send(result)
+
+            elif t == "search":
+                # Поиск по локальной базе (вся загруженная переписка).
+                query = (msg.get("query") or "").strip()
+                found = store.search(query, limit=int(msg.get("limit", 50)),
+                                     n=msg.get("n")) if len(query) >= 2 else []
+                send({"type": "search_results", "query": query,
+                      "results": [{"n": fn, "msg": fm} for fn, fm in found]})
 
             elif t == "send":
                 ch = await channel_by_n(msg["n"])
@@ -578,6 +690,7 @@ async def run_client(token: str, attach) -> None:
                 for f in files:
                     f.close()
                 full = await to_msg(sent)
+                store.save(msg["n"], full)
                 send({"type": "sent", "nonce": msg.get("nonce"), "id": full["id"],
                       "discord_id": full["discord_id"], "date": full["date"], "msg": full})
 

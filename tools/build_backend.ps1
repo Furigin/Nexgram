@@ -31,6 +31,7 @@ if ($LASTEXITCODE -ne 0) { throw "Не удалось установить PyIns
     --collect-all discord `
     --collect-all curl_cffi `
     --hidden-import discord_login `
+    --hidden-import message_store `
     --paths $root `
     (Join-Path $root "discord_backend.py")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller завершился с ошибкой" }
