@@ -39,3 +39,14 @@ Qt (плагины и ресурсы в `Qt-6.12.0\plugins\...\objects-*` и `li
 
 ## Место на диске
 Нужно около 60–70 ГБ: библиотеки ~25 ГБ (после чистки .pch), сборка AyuGram Release ~8–10 ГБ.
+
+## Бэкенд Discord
+- Обычный режим: `nexgram_backend\nexgram_backend.exe` рядом с `Nexgram.exe`.
+  Собирается командой (из папки проекта):
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File tools\build_backend.ps1
+  ```
+- Режим разработки: `discord.json` рядом с `Nexgram.exe` (python + путь к `discord_backend.py`).
+  Сейчас лежит отключённым как `discord.json.dev` — переименуй обратно, чтобы отлаживать Python-код без пересборки exe.
+- Данные бэкенда: `tdata\discord` (нумерация чатов, зашифрованный токен `discord_token.bin`, кэш).
+- Вход в Discord: Настройки → Discord → «Войти по QR» (или «По токену»). Токен хранится через Windows DPAPI.
