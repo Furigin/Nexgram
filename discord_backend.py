@@ -83,8 +83,11 @@ def send(obj: dict) -> None:
     """Отправить сообщение в AyuGram (одна строка JSON)."""
     line = json.dumps(obj, ensure_ascii=False) + "\n"
     with _write_lock:
-        _proto_out.write(line.encode("utf-8"))
-        _proto_out.flush()
+        try:
+            _proto_out.write(line.encode("utf-8"))
+            _proto_out.flush()
+        except OSError:
+            pass  # AyuGram уже закрылся — писать некуда, это нормально
 
 
 def start_stdin_reader(loop: asyncio.AbstractEventLoop, handler) -> None:
