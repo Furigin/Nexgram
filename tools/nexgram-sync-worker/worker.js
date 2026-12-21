@@ -16,12 +16,12 @@
 //   GET  /auth/check?nonce=...    -> { state: "waiting" } | { state: "ok", user_id, key }
 //   PUT  /profile   (Bearer key)  -> сохранить своё оформление (JSON, до 300 КБ)
 //   DELETE /profile (Bearer key)  -> удалить своё оформление
-//   PUT  /status    (Bearer key)  -> «сейчас играет» { now_playing } (15 минут)
-//   GET  /profiles?ids=1,2,3      -> { styles: {...}, status: {...} }  (до 100 id)
+//   PUT  /status    (Bearer key)  -> «сейчас играет» { now_playing, cover } (15 минут)
+//   GET  /profiles?ids=1,2,3      -> { styles, status, covers }  (до 100 id)
 //   POST /tg/<HMAC_SECRET>        -> вебхук Telegram (Start от пользователя)
 //   GET  /setup?secret=<HMAC_SECRET> -> один раз: привязать вебхук бота
 
-const MAX_STYLE = 300 * 1024;
+const MAX_STYLE = 1600 * 1024; // аватарка, обложка и GIF-аватарка в base64
 const MAX_IDS = 100;
 const NONCE_TTL = 600; // 10 минут на нажатие Start
 
@@ -108,10 +108,20 @@ export default {
       if (!id) return json({ error: "unauthorized" }, 401);
       const body = await request.json().catch(() => ({}));
       const text = String(body.now_playing || "").slice(0, 120);
+      // Обложка трека: маленький JPEG в base64 (до ~16 КБ).
+      const cover = String(body.cover || "");
+      const coverOk = cover.length > 0 && cover.length <= 22000
+        && /^[A-Za-z0-9+/=]+$/.test(cover);
       if (text) {
         await env.NEXGRAM.put("status:" + id, text, { expirationTtl: 900 });
+        if (coverOk) {
+          await env.NEXGRAM.put("cover:" + id, cover, { expirationTtl: 900 });
+        } else {
+          await env.NEXGRAM.delete("cover:" + id);
+        }
       } else {
         await env.NEXGRAM.delete("status:" + id);
+        await env.NEXGRAM.delete("cover:" + id);
       }
       return json({ ok: true });
     }
@@ -121,15 +131,18 @@ export default {
         .split(",").filter((x) => /^\d{1,20}$/.test(x)).slice(0, MAX_IDS);
       const styles = {};
       const status = {};
+      const covers = {};
       await Promise.all(ids.map(async (id) => {
-        const [text, playing] = await Promise.all([
+        const [text, playing, cover] = await Promise.all([
           env.NEXGRAM.get("style:" + id),
           env.NEXGRAM.get("status:" + id),
+          env.NEXGRAM.get("cover:" + id),
         ]);
         if (text) styles[id] = JSON.parse(text);
         if (playing) status[id] = playing;
+        if (playing && cover) covers[id] = cover;
       }));
-      return json({ styles, status });
+      return json({ styles, status, covers });
     }
 
     if (path === "/tg/" + env.HMAC_SECRET && request.method === "POST") {

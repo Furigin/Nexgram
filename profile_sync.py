@@ -91,19 +91,20 @@ class ProfileSync:
         elif t == "nex_now_playing":
             # Трек — на сервер (если подключён), но сообщение идёт дальше:
             # его же обрабатывает Discord (статус «Слушает»).
-            asyncio.create_task(self._status((msg.get("text") or "").strip()[:120]))
+            asyncio.create_task(self._status((msg.get("text") or "").strip()[:120],
+                                             str(msg.get("cover") or "")[:22000]))
             return False
         else:
             return False
         return True
 
-    async def _status(self, text: str):
+    async def _status(self, text: str, cover: str = ""):
         key = self.keys.load()
         if not self.server or not key:
             return
         try:
             async with aiohttp.ClientSession() as http:
-                async with http.put(self.server + "/status", data=json.dumps({"now_playing": text}),
+                async with http.put(self.server + "/status", data=json.dumps({"now_playing": text, "cover": cover}),
                                     headers={"Authorization": "Bearer " + key}) as r:
                     if r.status != 200:
                         log.warning("Синхронизация: статус -> HTTP %s", r.status)
@@ -158,7 +159,7 @@ class ProfileSync:
     async def _fetch(self, ids: list):
         if not self.server or not ids:
             return
-        styles, status = {}, {}
+        styles, status, covers = {}, {}, {}
         try:
             async with aiohttp.ClientSession() as http:
                 for i in range(0, len(ids), FETCH_BATCH):
@@ -167,9 +168,11 @@ class ProfileSync:
                         data = await r.json(content_type=None)
                     styles.update(data.get("styles") or {})
                     status.update(data.get("status") or {})
+                    covers.update(data.get("covers") or {})
         except Exception as e:
             log.warning("Синхронизация: загрузка оформлений не удалась: %s", e)
             return
         # Пустые тоже шлём: пользователь мог убрать оформление.
         self.send({"type": "nex_styles", "styles": {i: styles.get(i, {}) for i in ids},
-                   "status": {i: status.get(i, "") for i in ids}})
+                   "status": {i: status.get(i, "") for i in ids},
+                   "covers": {i: covers.get(i, "") for i in ids}})

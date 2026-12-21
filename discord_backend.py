@@ -305,6 +305,8 @@ async def run_client(token: str, attach) -> None:
     PROFILE_TTL = 3600
     TYPING_GAP = 8
     ready = asyncio.Event()
+    # «Слушает …», пришедшее до подключения к Discord: ставим после on_ready.
+    pending_listening: list[str] = []
     # nonce отправленных из AyuGram сообщений: их on_message не пересылаем обратно
     pending_nonces: dict[int, str] = {}
     # local id -> snowflake (для подгрузки истории «до сообщения X»)
@@ -530,12 +532,27 @@ async def run_client(token: str, attach) -> None:
             })
         send({"type": "chats", "chats": chats})
 
+    async def set_listening(text: str):
+        activity = None
+        if text:
+            artist, _, title = text.partition(" — ")
+            activity = discord.Activity(type=discord.ActivityType.listening,
+                                        name=title or text, state=artist if title else None)
+        await client.change_presence(activity=activity)
+
     @client.event
     async def on_ready():
         log.info("Discord: вошёл как %s (синхронизация прочтения: %s)",
                  client.user, "вкл" if sync_read else "выкл")
         send({"type": "account", "state": "logged_in", "name": client.user.display_name})
         ready.set()
+        if pending_listening:
+            try:
+                await set_listening(pending_listening.pop())
+            except Exception as e:
+                log.warning("Не удалось поставить статус «слушает»: %s", e)
+        # Статусы — после списка чатов (номера чатов к этому моменту есть).
+        asyncio.get_running_loop().call_later(5, push_all_presences)
 
     @client.event
     async def on_message(message):
@@ -630,6 +647,68 @@ async def run_client(token: str, attach) -> None:
             await send_reactions(await ch.fetch_message(payload.message_id))
         except Exception as e:
             log.warning("Не удалось получить реакции: %s", e)
+
+    # --- Статусы собеседников: «в сети», «играет в …» -----------------------
+    # Discord сам присылает статусы друзей и тех, с кем открыта личка
+    # (on_presence_update с Relationship), отдельных запросов не нужно.
+    presence_sent: dict[int, tuple] = {}
+
+    def activity_text(activities) -> str:
+        custom = ""
+        for a in activities or ():
+            try:
+                if isinstance(a, discord.Spotify):
+                    return f"🎵 Слушает: {a.artist} — {a.title}"
+                if isinstance(a, discord.CustomActivity):
+                    emoji = a.emoji if a.emoji and not a.emoji.is_custom_emoji() else ""
+                    custom = f"💬 {emoji} {a.name or ''}".replace("  ", " ").strip()
+                    continue
+                name = getattr(a, "name", "") or ""
+                kind = getattr(a, "type", None)
+                if kind == discord.ActivityType.playing and name:
+                    return f"🎮 Играет в {name}"
+                if kind == discord.ActivityType.listening:
+                    track = " — ".join(x for x in (getattr(a, "state", None),
+                                                    getattr(a, "details", None)) if x)
+                    return f"🎵 Слушает: {track or name}"
+                if kind == discord.ActivityType.streaming and name:
+                    return f"📺 Стримит: {name}"
+                if kind == discord.ActivityType.watching and name:
+                    return f"👀 Смотрит: {name}"
+                if kind == discord.ActivityType.competing and name:
+                    return f"🏆 Соревнуется: {name}"
+            except Exception:
+                continue
+        return custom if custom != "💬" else ""
+
+    def dm_number_of(user_id: int) -> int | None:
+        for ch in client.private_channels:
+            if isinstance(ch, discord.DMChannel) and ch.recipient and ch.recipient.id == user_id:
+                return numbers.by_channel.get(str(ch.id))  # без выдачи новых номеров
+        return None
+
+    def push_presence(user_id: int, status, activities, initial: bool = False):
+        n = dm_number_of(user_id)
+        if not n:
+            return
+        value = (str(status or "offline"), activity_text(activities))
+        if presence_sent.get(n) == value:
+            return
+        presence_sent[n] = value
+        send({"type": "presence", "n": n, "status": value[0], "activity": value[1],
+              "initial": initial})
+
+    def push_all_presences():
+        for rel in client.relationships:
+            push_presence(rel.user.id, getattr(rel, "status", None),
+                          getattr(rel, "activities", ()), initial=True)
+
+    @client.event
+    async def on_presence_update(before, after):
+        # Участники серверов приходят тем же событием — берём только друзей
+        # и «неявные» связи (Relationship), иначе будут дубли.
+        if isinstance(after, discord.Relationship):
+            push_presence(after.user.id, after.status, after.activities)
 
     @client.event
     async def on_typing(channel, user, when):
@@ -835,12 +914,10 @@ async def run_client(token: str, attach) -> None:
 
             elif t == "nex_now_playing":
                 text = (msg.get("text") or "").strip()[:120]
-                activity = None
-                if text:
-                    artist, _, title = text.partition(" — ")
-                    activity = discord.Activity(type=discord.ActivityType.listening,
-                                                name=title or text, state=artist if title else None)
-                await client.change_presence(activity=activity)
+                if not ready.is_set():
+                    pending_listening[:] = [text]  # до подключения — отложим
+                else:
+                    await set_listening(text)
 
             elif t == "typing":
                 # Не чаще раза в TYPING_GAP секунд на канал: индикатор в Discord
