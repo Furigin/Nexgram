@@ -114,12 +114,22 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "discord/discord_chats.h" // [Nexgram]
 #include "ayu/utils/telegram_helpers.h"
 #include "base/platform/base_platform_haptic.h"
 
 
 namespace Dialogs {
 namespace {
+
+// [Nexgram] Результаты общего поиска по Discord, пришедшие раньше ответа
+// сервера Telegram (первая страница сервера очищает список).
+struct NexPendingSearch {
+	QString query;
+	std::vector<FullMsgId> ids;
+	bool serverDone = false;
+};
+base::flat_map<const void*, NexPendingSearch> NexPendingGlobal;
 
 constexpr auto kSearchPerPage = 50;
 constexpr auto kStoriesExpandDuration = crl::time(200);
@@ -3255,6 +3265,28 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
 		process->full = false;
 		_migratedProcess.full = false;
 		cancelSearchRequest();
+		// [Nexgram] Поиск внутри Discord-чата идёт через бэкенд, а не
+		// через сервер Telegram (туда фейковый собеседник уйти не должен).
+		if (inPeer && Discord::IsDiscordPeer(inPeer)) {
+			process->full = true;
+			const auto requested = _searchQuery;
+			Discord::SearchDiscord(&session(), requested, inPeer, crl::guard(this, [=](
+					std::vector<not_null<HistoryItem*>> items) {
+				if (_searchQuery != requested) {
+					return;
+				}
+				const auto count = int(items.size());
+				_inner->searchReceived(
+					std::move(items),
+					nullptr,
+					{ .start = true, .peer = true },
+					count);
+				listScrollUpdated();
+				update();
+			}));
+			_inner->searchRequested(true);
+			return true;
+		}
 		if (inPeer) {
 			const auto topic = searchInTopic();
 			auto &histories = session().data().histories();
@@ -3316,6 +3348,30 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
 			requestPublicPosts(true);
 		} else {
 			requestMessages(true);
+			// [Nexgram] Параллельно ищем в Discord. Если ответ придёт раньше
+			// сервера Telegram — держим его до первой страницы (она очищает
+			// список), если позже — сразу дописываем в конец.
+			if (_searchState.tab == ChatSearchTab::MyMessages
+				&& !_searchQuery.isEmpty()
+				&& Discord::HasDiscordChats(&session())) {
+				const auto requested = _searchQuery;
+				NexPendingGlobal[this] = { requested, {}, false };
+				Discord::SearchDiscord(&session(), requested, nullptr, crl::guard(this, [=](
+						std::vector<not_null<HistoryItem*>> items) {
+					auto &pending = NexPendingGlobal[this];
+					if (_searchQuery != requested || pending.query != requested) {
+						return;
+					} else if (pending.serverDone) {
+						_inner->appendDiscordSearchResults(std::move(items));
+						listScrollUpdated();
+						update();
+					} else {
+						for (const auto &item : items) {
+							pending.ids.push_back(item->fullId());
+						}
+					}
+				}));
+			}
 		}
 		_inner->searchRequested(true);
 	} else {
@@ -3844,6 +3900,23 @@ void Widget::searchReceived(
 		return std::vector<not_null<HistoryItem*>>();
 	});
 	_inner->searchReceived(messages, inject, type, fullCount);
+
+	// [Nexgram] Дописать результаты Discord, пришедшие раньше сервера.
+	if (type.start && !type.peer && !type.migrated && !type.posts) {
+		const auto i = NexPendingGlobal.find(this);
+		if (i != NexPendingGlobal.end() && i->second.query == _searchQuery) {
+			i->second.serverDone = true;
+			auto items = std::vector<not_null<HistoryItem*>>();
+			for (const auto &id : base::take(i->second.ids)) {
+				if (const auto item = session().data().message(id)) {
+					items.push_back(item);
+				}
+			}
+			if (!items.empty()) {
+				_inner->appendDiscordSearchResults(std::move(items));
+			}
+		}
+	}
 
 	process->requestId = 0;
 	listScrollUpdated();

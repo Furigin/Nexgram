@@ -3,12 +3,22 @@
 
 #include "nexgram/nexgram_profiles.h"
 #include "discord/discord_backend.h"
+#include "api/api_peer_colors.h"
+#include "apiwrap.h"
 #include "core/file_utilities.h"
+#include "data/data_peer_colors.h"
+#include "data/data_star_gift.h"
+#include "info/peer_gifts/info_peer_gifts_common.h"
+#include "ui/chat/chat_style.h"
+#include "ui/painter.h"
+#include "ui/rp_widget.h"
+#include "ui/wrap/slide_wrap.h"
 #include "data/data_document.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "info/profile/info_profile_emoji_status_panel.h"
 #include "main/main_session.h"
+#include "settings.h"
 #include "ui/basic_click_handlers.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
@@ -19,13 +29,18 @@
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_session_controller.h"
 
+#include "styles/style_credits.h"
 #include "styles/style_layers.h"
 #include "styles/style_settings.h"
 #include "styles/style_widgets.h"
+#include "styles/style_menu_icons.h"
 
 #include <QtCore/QBuffer>
 #include <QtCore/QFile>
+#include <QtCore/QDir>
+#include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
+#include <QtGui/QDesktopServices>
 #include <QtWidgets/QTextBrowser>
 
 namespace Nexgram {
@@ -69,10 +84,216 @@ public:
 	return bytes;
 }
 
-[[nodiscard]] int ReadColor(const QString &text, int max) {
-	auto ok = false;
-	const auto value = text.trimmed().toInt(&ok);
-	return (ok && value >= 0 && value <= max) ? value : -1;
+// Палитра: ряд цветных кружков. Первый, перечёркнутый, — «не менять».
+class ColorPicker final : public Ui::RpWidget {
+public:
+	ColorPicker(
+		QWidget *parent,
+		std::vector<int> indices,
+		Fn<std::vector<QColor>(int)> colorsFor,
+		int selected)
+	: RpWidget(parent)
+	, _colorsFor(std::move(colorsFor))
+	, _selected(selected) {
+		_indices.push_back(-1);
+		_indices.insert(end(_indices), begin(indices), end(indices));
+		setCursor(style::cur_pointer);
+	}
+
+	[[nodiscard]] int selected() const {
+		return _selected;
+	}
+
+protected:
+	int resizeGetHeight(int newWidth) override {
+		const auto rows = (int(_indices.size()) + perRow(newWidth) - 1)
+			/ perRow(newWidth);
+		return rows * step() + padding();
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		PainterHighQualityEnabler hq(p);
+		for (auto i = 0; i != int(_indices.size()); ++i) {
+			const auto rect = circle(i);
+			const auto index = _indices[i];
+			if (index == _selected) {
+				p.setPen(QPen(st::windowActiveTextFg->c, st::lineWidth * 2));
+				p.setBrush(Qt::NoBrush);
+				p.drawEllipse(rect.marginsAdded(QMargins(3, 3, 3, 3)));
+			}
+			p.setPen(Qt::NoPen);
+			if (index < 0) {
+				p.setPen(QPen(st::windowSubTextFg->c, st::lineWidth * 2));
+				p.drawEllipse(rect);
+				p.drawLine(rect.topRight(), rect.bottomLeft());
+				continue;
+			}
+			const auto colors = _colorsFor(index);
+			if (colors.empty()) {
+				p.setBrush(st::windowSubTextFg);
+				p.drawEllipse(rect);
+			} else if (colors.size() == 1) {
+				p.setBrush(colors.front());
+				p.drawEllipse(rect);
+			} else {
+				// Двух-/трёхцветные — половинками, как в Telegram.
+				p.setBrush(colors[0]);
+				p.drawPie(rect, 45 * 16, 180 * 16);
+				p.setBrush(colors[1]);
+				p.drawPie(rect, 225 * 16, 180 * 16);
+			}
+		}
+	}
+
+	void mousePressEvent(QMouseEvent *e) override {
+		for (auto i = 0; i != int(_indices.size()); ++i) {
+			if (circle(i).marginsAdded(QMargins(4, 4, 4, 4)).contains(
+					e->pos())) {
+				_selected = _indices[i];
+				update();
+				return;
+			}
+		}
+	}
+
+private:
+	[[nodiscard]] int size() const {
+		return style::ConvertScale(28);
+	}
+	[[nodiscard]] int step() const {
+		return size() + style::ConvertScale(10);
+	}
+	[[nodiscard]] int padding() const {
+		return style::ConvertScale(6);
+	}
+	[[nodiscard]] int perRow(int width) const {
+		return std::max((width - 2 * padding()) / step(), 1);
+	}
+	[[nodiscard]] QRect circle(int i) const {
+		const auto columns = perRow(width());
+		return QRect(
+			padding() + (i % columns) * step(),
+			padding() + (i / columns) * step(),
+			size(),
+			size());
+	}
+
+	std::vector<int> _indices;
+	Fn<std::vector<QColor>(int)> _colorsFor;
+	int _selected = -1;
+
+};
+
+// Окно выбора подарков для витрины (до 30, только отображение).
+void GiftsBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<Window::SessionController*> controller,
+		std::vector<uint64> selected,
+		Fn<void(std::vector<uint64>)> done) {
+	using namespace Info::PeerGifts;
+	const auto session = &controller->session();
+	const auto profiles = Profiles::Find(session);
+	if (!profiles) {
+		return;
+	}
+	struct State {
+		explicit State(not_null<Main::Session*> session)
+		: delegate(session, GiftButtonMode::Full) {
+		}
+		Delegate delegate;
+		std::vector<std::unique_ptr<GiftButton>> buttons;
+		std::vector<uint64> selected;
+		rpl::variable<QString> counter;
+	};
+	const auto state = box->lifetime().make_state<State>(session);
+	state->selected = std::move(selected);
+	const auto counterText = [=] {
+		return u"Выбрано: %1 из 30. Нажми на подарок, чтобы добавить "
+			"или убрать. Видно у тебя и у пользователей Nexgram."_q.arg(
+				state->selected.size());
+	};
+	state->counter = counterText();
+
+	box->setTitle(rpl::single(u"Подарки в витрине"_q));
+	box->setWidth(st::boxWideWidth);
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		state->counter.value(),
+		st::boxDividerLabel));
+	const auto grid = box->addRow(
+		object_ptr<Ui::RpWidget>(box),
+		style::margins());
+
+	const auto rebuild = [=] {
+		state->buttons.clear();
+		const auto &catalog = profiles->giftCatalog();
+		const auto single = state->delegate.buttonSize();
+		const auto extend = st::defaultDropdownMenu.wrap.shadow.extend;
+		const auto skip = st::giftBoxGiftSkip;
+		const auto padding = st::giftBoxPadding;
+		const auto available = st::boxWideWidth
+			- padding.left()
+			- padding.right();
+		const auto perRow = std::max(
+			(available + skip.x()) / (single.width() + skip.x()),
+			1);
+		auto index = 0;
+		for (const auto &gift : catalog) {
+			auto button = std::make_unique<GiftButton>(grid, &state->delegate);
+			const auto raw = button.get();
+			raw->setDescriptor(
+				GiftTypeStars{ .info = gift },
+				GiftButtonMode::Full);
+			raw->setGeometry(
+				QRect(
+					QPoint(
+						padding.left()
+							+ (index % perRow) * (single.width() + skip.x()),
+						(index / perRow) * (single.height() + skip.y())),
+					single),
+				extend);
+			raw->toggleSelected(
+				ranges::contains(state->selected, gift.id),
+				GiftSelectionMode::Border,
+				anim::type::instant);
+			const auto id = gift.id;
+			raw->setClickedCallback([=] {
+				auto &list = state->selected;
+				const auto i = ranges::find(list, id);
+				if (i != end(list)) {
+					list.erase(i);
+					raw->toggleSelected(false);
+				} else if (list.size() < 30) {
+					list.push_back(id);
+					raw->toggleSelected(true);
+				}
+				state->counter = counterText();
+			});
+			raw->show();
+			state->buttons.push_back(std::move(button));
+			++index;
+		}
+		const auto rows = (index + perRow - 1) / perRow;
+		grid->resize(
+			st::boxWideWidth,
+			std::max(rows * (single.height() + skip.y()), 1));
+		if (catalog.empty()) {
+			state->counter = u"Каталог подарков ещё загружается…"_q;
+		} else {
+			state->counter = counterText();
+		}
+	};
+	profiles->giftCatalogUpdated(
+	) | rpl::on_next(rebuild, grid->lifetime());
+	profiles->requestGiftCatalog();
+	rebuild();
+
+	box->addButton(rpl::single(u"Готово"_q), [=] {
+		done(state->selected);
+		box->closeBox();
+	});
+	box->addButton(rpl::single(u"Отмена"_q), [=] { box->closeBox(); });
 }
 
 } // namespace
@@ -90,6 +311,39 @@ void AddProfileBlock(
 
 	auto content = object_ptr<Ui::VerticalLayout>(blocks.layout());
 	const auto layout = content.data();
+
+	// «Слушает…» и твоя заметка о пользователе.
+	const auto infoText = [=] {
+		auto lines = QStringList();
+		const auto playing = profiles->nowPlaying(userId);
+		if (!playing.isEmpty()) {
+			lines.push_back(u"🎵 Слушает: "_q + playing);
+		}
+		const auto note = profiles->note(userId);
+		if (!note.isEmpty()) {
+			lines.push_back(u"📝 Заметка: "_q + note);
+		}
+		return lines.join('\n');
+	};
+	const auto info = layout->lifetime().make_state<rpl::variable<QString>>(
+		infoText());
+	const auto infoWrap = layout->add(
+		object_ptr<Ui::SlideWrap<Ui::FlatLabel>>(
+			layout,
+			object_ptr<Ui::FlatLabel>(
+				layout,
+				info->value(),
+				st::defaultFlatLabel),
+			st::boxRowPadding));
+	infoWrap->toggleOn(info->value() | rpl::map([](const QString &text) {
+		return !text.isEmpty();
+	}), anim::type::instant);
+	profiles->updated(
+	) | rpl::filter([=](UserId id) {
+		return id == userId;
+	}) | rpl::on_next([=] {
+		*info = infoText();
+	}, infoWrap->lifetime());
 
 	// HTML-карточка (если есть).
 	const auto cardWrap = layout->add(object_ptr<Ui::RpWidget>(layout));
@@ -248,21 +502,87 @@ void StyleBox(
 		});
 	});
 
-	const auto color = field(
-		u"Цвет имени 0–20 (0 красный, 1 оранжевый, 2 фиолетовый, 3 зелёный, "
-			"4 бирюзовый, 5 синий, 6 розовый, 7+ двухцветные)"_q,
-		state->style.color >= 0 ? QString::number(state->style.color) : QString());
-	const auto profileColor = field(
-		u"Цвет профиля 0–15"_q,
-		state->style.profileColor >= 0
-			? QString::number(state->style.profileColor)
-			: QString());
+	// Цвет имени: 7 простых + 7 двухцветных + 7 трёхцветных (0..20).
+	const auto chatStyle = controller->chatStyle();
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		rpl::single(u"Цвет имени"_q),
+		st::defaultFlatLabel));
+	auto nameIndices = std::vector<int>();
+	for (auto i = 0; i != 21; ++i) {
+		nameIndices.push_back(i);
+	}
+	const auto color = box->addRow(object_ptr<ColorPicker>(
+		box,
+		nameIndices,
+		[=](int index) {
+			const auto &values = chatStyle->coloredValues(false, index);
+			auto result = std::vector<QColor>{ values.outlines[0] };
+			if (values.outlines[1].alpha() > 0) {
+				result.push_back(values.outlines[1]);
+			}
+			return result;
+		},
+		state->style.color));
+
+	// Цвет профиля — палитры, которые прислал сервер Telegram.
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		rpl::single(u"Цвет профиля"_q),
+		st::defaultFlatLabel));
+	const auto peerColors = &user->session().api().peerColors();
+	auto profileIndices = std::vector<int>();
+	for (const auto index : peerColors->profileColorIndices()) {
+		profileIndices.push_back(index);
+	}
+	const auto profileColor = box->addRow(object_ptr<ColorPicker>(
+		box,
+		profileIndices,
+		[=](int index) {
+			const auto set = peerColors->colorProfileFor(uint8(index));
+			return set ? set->palette : std::vector<QColor>();
+		},
+		state->style.profileColor));
 	const auto premium = box->addRow(object_ptr<Ui::Checkbox>(
 		box,
 		u"Значок Premium (только отображение)"_q,
 		state->style.premium,
 		st::defaultBoxCheckbox));
 	const auto about = multi(u"О себе"_q, state->style.about);
+
+	// Подарки в витрине профиля.
+	const auto giftsLabel = box->lifetime().make_state<rpl::variable<QString>>(
+		u"Подарки в витрине: %1"_q.arg(state->style.gifts.size()));
+	const auto giftsButton = box->addRow(object_ptr<Ui::SettingsButton>(
+		box,
+		giftsLabel->value(),
+		st::settingsButtonNoIcon));
+	giftsButton->setClickedCallback([=] {
+		controller->show(Box(
+			GiftsBox,
+			controller,
+			state->style.gifts,
+			crl::guard(box, [=](std::vector<uint64> gifts) {
+				state->style.gifts = std::move(gifts);
+				*giftsLabel = u"Подарки в витрине: %1"_q.arg(
+					state->style.gifts.size());
+			})));
+	});
+
+	// Своё: показывать, что слушаешь. Чужое: заметка только для тебя.
+	const auto nowPlaying = self
+		? box->addRow(object_ptr<Ui::Checkbox>(
+			box,
+			u"Показывать, что я слушаю (Яндекс Музыка, Spotify и др.) "
+				"— в профиле Nexgram и в статусе Discord"_q,
+			profiles->showNowPlaying(),
+			st::defaultBoxCheckbox))
+		: nullptr;
+	const auto note = self
+		? nullptr
+		: multi(
+			u"Заметка о пользователе (видишь только ты)"_q,
+			profiles->note(userId));
 
 	// Аватарка из файла.
 	const auto avatarText = [](const QByteArray &avatar) {
@@ -298,8 +618,8 @@ void StyleBox(
 		auto style = state->style;
 		style.name = name->getLastText().trimmed();
 		style.suffix = suffix->getLastText().trimmed();
-		style.color = ReadColor(color->getLastText(), 20);
-		style.profileColor = ReadColor(profileColor->getLastText(), 15);
+		style.color = color->selected();
+		style.profileColor = profileColor->selected();
 		style.premium = premium->checked();
 		style.about = about->getLastText().trimmed();
 		style.cardHtml = card->getLastText().trimmed();
@@ -315,6 +635,12 @@ void StyleBox(
 
 	box->addButton(rpl::single(u"Сохранить"_q), [=] {
 		apply(collect());
+		if (nowPlaying) {
+			profiles->setShowNowPlaying(nowPlaying->checked());
+		}
+		if (note) {
+			profiles->setNote(userId, note->getLastText());
+		}
 		box->closeBox();
 	});
 	box->addButton(rpl::single(u"Отмена"_q), [=] { box->closeBox(); });
@@ -421,6 +747,85 @@ void SyncBox(not_null<Ui::GenericBox*> box) {
 		Discord::Backend::Instance().send(QJsonObject{
 			{ u"type"_q, u"nex_sync_logout"_q },
 		});
+	});
+}
+
+void PluginsBox(not_null<Ui::GenericBox*> box) {
+	struct State {
+		rpl::variable<QString> list;
+		QString folder;
+	};
+	const auto state = box->lifetime().make_state<State>();
+	auto &backend = Discord::Backend::Instance();
+
+	box->setTitle(rpl::single(u"Плагины Nexgram"_q));
+	box->setWidth(st::boxWideWidth);
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		rpl::single(u"⚠️ Плагин — это обычная программа на Python с полным "
+			"доступом к компьютеру и к твоему Discord. Ставь только те, "
+			"которые написал сам или которым полностью доверяешь. "
+			"Никогда не ставь плагины «от незнакомца из чата».\n\n"
+			"Плагин — файл .py в папке плагинов. Файл, имя которого "
+			"начинается с «_», не загружается (так плагин выключается). "
+			"Команды плагинов пишутся в Discord-чате с точкой: .ping"_q),
+		st::boxDividerLabel));
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		state->list.value(),
+		st::boxLabel));
+	state->list = u"Загрузка… (плагины работают, когда подключён Discord)"_q;
+
+	backend.messages(
+	) | rpl::on_next([=](const QJsonObject &message) {
+		if (message.value(u"type"_q).toString() != u"nex_plugins"_q) {
+			return;
+		}
+		state->folder = message.value(u"folder"_q).toString();
+		auto lines = QStringList();
+		for (const auto &value : message.value(u"plugins"_q).toArray()) {
+			const auto plugin = value.toObject();
+			const auto name = plugin.value(u"name"_q).toString();
+			const auto file = plugin.value(u"file"_q).toString();
+			const auto pluginState = plugin.value(u"state"_q).toString();
+			if (pluginState == u"ok"_q) {
+				auto commands = QStringList();
+				for (const auto &command
+						: plugin.value(u"commands"_q).toArray()) {
+					commands.push_back(u"."_q + command.toString());
+				}
+				lines.push_back(u"✅ "_q + name + u" ("_q + file + u")"_q
+					+ (commands.isEmpty()
+						? QString()
+						: (u"\n      команды: "_q + commands.join(u", "_q))));
+			} else if (pluginState == u"disabled"_q) {
+				lines.push_back(u"⏸ "_q + file + u" — выключен"_q);
+			} else {
+				lines.push_back(u"❌ "_q + file + u" — ошибка:\n"_q
+					+ plugin.value(u"error"_q).toString().trimmed().right(300));
+			}
+		}
+		state->list = lines.isEmpty()
+			? (u"Плагинов нет. Положи .py-файл в папку и нажми "
+				"«Перезагрузить».\nПапка: "_q + state->folder)
+			: (lines.join(u"\n\n"_q) + u"\n\nПапка: "_q + state->folder);
+	}, box->lifetime());
+	backend.send(QJsonObject{ { u"type"_q, u"nex_plugins"_q } });
+
+	box->addButton(rpl::single(u"Перезагрузить"_q), [=] {
+		state->list = u"Перезагружаю…"_q;
+		Discord::Backend::Instance().send(QJsonObject{
+			{ u"type"_q, u"nex_plugins"_q },
+			{ u"reload"_q, true },
+		});
+	});
+	box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+	box->addLeftButton(rpl::single(u"Открыть папку"_q), [=] {
+		const auto folder = state->folder.isEmpty()
+			? (cWorkingDir() + u"tdata/nexgram/plugins"_q)
+			: state->folder;
+		QDir().mkpath(folder);
+		QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
 	});
 }
 

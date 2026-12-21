@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
+#include "nexgram/nexgram_profiles.h" // [Nexgram]
 #include "mtproto/sender.h"
 #include "settings/settings_credits_graphics.h"
 #include "ui/boxes/confirm_box.h"
@@ -745,6 +746,35 @@ void InnerWidget::loaded(const MTPpayments_SavedStarGifts &result) {
 		_list->clear();
 	}
 	_list->reserve(_list->size() + data.vgifts().v.size());
+
+	// [Nexgram] Подарки из оформления профиля — в начало витрины.
+	// Только отображение у тебя (и у пользователей Nexgram), на сервер
+	// Telegram ничего не уходит.
+	if (_list->empty()
+		&& !filter.skipsSomething()
+		&& !descriptor.collectionId) {
+		const auto user = _peer->asUser();
+		const auto profiles = user
+			? Nexgram::Profiles::Find(&_peer->session())
+			: nullptr;
+		const auto style = profiles
+			? profiles->style(peerToUser(user->id))
+			: std::nullopt;
+		static const auto kEmpty = std::vector<Data::StarGift>();
+		const auto &catalog = profiles ? profiles->giftCatalog() : kEmpty;
+		for (const auto id : style ? style->gifts : std::vector<uint64>()) {
+			const auto j = ranges::find(catalog, id, &Data::StarGift::id);
+			if (j == end(catalog)) {
+				continue;
+			}
+			auto gift = Data::SavedStarGift{ .info = *j, .pinned = true };
+			auto giftDescriptor = DescriptorForGift(_peer, gift);
+			_list->push_back({
+				.gift = std::move(gift),
+				.descriptor = std::move(giftDescriptor),
+			});
+		}
+	}
 
 	const auto i = ranges::find(
 		_collections,

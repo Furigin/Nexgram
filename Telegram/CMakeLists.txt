@@ -160,6 +160,8 @@ set(ayugram_files
         discord/discord_guard.h
         nexgram/nexgram_profile_ui.cpp
         nexgram/nexgram_profile_ui.h
+        nexgram/nexgram_now_playing.cpp
+        nexgram/nexgram_now_playing.h
         nexgram/nexgram_profiles.cpp
         nexgram/nexgram_profiles.h
         discord/discord_emoji.cpp

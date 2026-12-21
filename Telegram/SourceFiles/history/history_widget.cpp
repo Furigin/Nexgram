@@ -5344,8 +5344,9 @@ void HistoryWidget::checkActivation() {
 }
 
 void HistoryWidget::firstLoadMessages() {
-	// [Discord fork] Историю Discord-чата грузит бэкенд, не сервер.
-	if (_history && Discord::IsDiscordPeer(_history->peer)) {
+	// [Discord fork] Историю Discord-чата грузит бэкенд, не сервер:
+	// переход к сообщению — кусок вокруг него, иначе — последние сообщения.
+	if (_history && Discord::HandleFirstLoad(_history, _showAtMsgId)) {
 		return;
 	}
 	if (!_history || _firstLoadRequest) {
@@ -5516,6 +5517,10 @@ bool HistoryWidget::historyLoadedAtBottom() const {
 
 void HistoryWidget::loadMessagesDown() {
 	if (!_history || _preloadDownRequest) {
+		return;
+	}
+	// [Discord fork] Более новые сообщения Discord-чата — из бэкенда.
+	if (Discord::HandleLoadNewer(_history)) {
 		return;
 	}
 

@@ -149,6 +149,9 @@ public:
 		SearchRequestType type,
 		int fullCount);
 	void peerSearchReceived(Api::PeerSearchResult result);
+	// [Nexgram] Дописать результаты поиска по Discord в конец списка.
+	void appendDiscordSearchResults(
+		std::vector<not_null<HistoryItem*>> items);
 	void idSearchReceived(const std::vector<not_null<PeerData*>> &results);
 
 	[[nodiscard]] FilterId filterId() const;

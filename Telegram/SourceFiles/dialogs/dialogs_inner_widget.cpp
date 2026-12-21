@@ -5316,6 +5316,27 @@ void InnerWidget::searchReceived(
 	refresh();
 }
 
+void InnerWidget::appendDiscordSearchResults(
+		std::vector<not_null<HistoryItem*>> items) {
+	if (_state != WidgetState::Filtered || items.empty()) {
+		return;
+	}
+	for (const auto &item : items) {
+		if (hasHistoryInResults(item->history())
+			&& uniqueSearchResults()) {
+			continue;
+		}
+		const auto index = int(_searchResults.size());
+		_searchResults.push_back(std::make_unique<FakeRow>(
+			Key(),
+			item,
+			[=] { repaintSearchResult(index); }));
+		trackResultsHistory(item->history());
+		++_searchedCount;
+	}
+	refresh();
+}
+
 void InnerWidget::peerSearchReceived(Api::PeerSearchResult result) {
 	if (_state != WidgetState::Filtered) {
 		return;

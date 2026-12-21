@@ -9,6 +9,8 @@
 #include "base/unixtime.h"
 #include "core/application.h"
 #include "core/file_location.h"
+#include "window/window_controller.h"
+#include "window/window_session_controller.h"
 #include "data/data_session.h"
 #include "data/data_changes.h"
 #include "data/data_document.h"
@@ -139,9 +141,16 @@ void Chats::handle(const QJsonObject &message) {
 	if (type == u"chats"_q) {
 		applyChats(message.value(u"chats"_q).toArray());
 	} else if (type == u"history"_q) {
-		applyHistory(
-			message.value(u"n"_q).toInt(),
-			message.value(u"messages"_q).toArray());
+		const auto n = message.value(u"n"_q).toInt();
+		if (message.contains(u"after_id"_q)) {
+			applyNewer(n, message);
+		} else if (_sliceRequested.contains(n)) {
+			applySlice(n, message);
+		} else {
+			applyHistory(n, message.value(u"messages"_q).toArray());
+		}
+	} else if (type == u"search_results"_q) {
+		applySearch(message);
 	} else if (type == u"message"_q) {
 		const auto chat = message.value(u"chat"_q).toObject();
 		if (!chat.isEmpty()) {
@@ -575,6 +584,159 @@ void Chats::applyHistory(int n, const QJsonArray &messages) {
 	history->updateChatListEntry();
 	LOG(("Discord: history %1 loaded, %2 messages.").arg(n).arg(items.size()));
 	ensureFilter();
+}
+
+HistoryItem *Chats::itemFor(
+		not_null<History*> history,
+		const QJsonObject &message) {
+	// Сообщение могло остаться в памяти после выгрузки истории — берём его.
+	const auto id = ReadMsgId(message.value(u"id"_q));
+	if (const auto existing = _session->data().message(history->peer, id)) {
+		return existing->mainView() ? nullptr : existing;
+	}
+	return makeItem(history, message);
+}
+
+void Chats::applySlice(int n, const QJsonObject &message) {
+	const auto target = _sliceRequested.take(n).value_or(MsgId(0));
+	_olderRequested.remove(n);
+	_newerRequested.remove(n);
+	const auto history = _session->data().history(
+		peerFromUser(UserId(FakeUserId(n))));
+	auto items = std::vector<not_null<HistoryItem*>>();
+	for (const auto &value : message.value(u"messages"_q).toArray()) {
+		if (const auto item = itemFor(history, value.toObject())) {
+			items.push_back(item);
+		}
+	}
+	if (!history->isEmpty()) {
+		history->clear(History::ClearType::Unload);
+	}
+	const auto around = message.contains(u"around_id"_q);
+	history->_loadedAtTop = around
+		? message.value(u"at_top"_q).toBool()
+		: (message.value(u"messages"_q).toArray().size() < kHistoryLimit);
+	history->_loadedAtBottom = !around
+		|| message.value(u"at_bottom"_q).toBool();
+	if (!items.empty()) {
+		history->addCreatedOlderSlice(items);
+		if (history->_loadedAtBottom) {
+			history->setLastMessage(items.back());
+		}
+	}
+	_session->data().notifyHistoryChangeDelayed(history);
+	LOG(("Discord: history %1 slice (%2 messages, around %3)."
+		).arg(n).arg(items.size()).arg(target.bare));
+
+	// История готова — просим окно показать нужное место ещё раз.
+	if (const auto window = Core::App().activeWindow()) {
+		if (const auto controller = window->sessionController()) {
+			if (&controller->session() == _session) {
+				controller->showPeerHistory(
+					history,
+					Window::SectionShow::Way::ClearStack,
+					target ? target : ShowAtUnreadMsgId);
+			}
+		}
+	}
+}
+
+void Chats::applyNewer(int n, const QJsonObject &message) {
+	_newerRequested.remove(n);
+	const auto history = _session->data().history(
+		peerFromUser(UserId(FakeUserId(n))));
+	auto added = 0;
+	for (const auto &value : message.value(u"messages"_q).toArray()) {
+		if (const auto item = itemFor(history, value.toObject())) {
+			history->addItemToBlock(item);
+			++added;
+		}
+	}
+	if (message.value(u"at_bottom"_q).toBool()) {
+		history->_loadedAtBottom = true;
+		if (const auto last = history->lastAvailableMessage()) {
+			history->setLastMessage(last);
+		}
+	}
+	_session->data().notifyHistoryChangeDelayed(history);
+	LOG(("Discord: history %1, %2 newer messages.").arg(n).arg(added));
+}
+
+void Chats::loadAround(not_null<History*> history, MsgId msgId) {
+	const auto n = ChannelNumber(history->peer);
+	if (_sliceRequested.contains(n)) {
+		return;
+	}
+	_sliceRequested[n] = msgId;
+	auto request = QJsonObject{
+		{ u"type"_q, u"history"_q },
+		{ u"n"_q, n },
+		{ u"limit"_q, kHistoryLimit },
+	};
+	if (msgId > 0) {
+		request.insert(u"around_id"_q, msgId.bare);
+	}
+	Backend::Instance().send(request);
+}
+
+void Chats::loadNewer(not_null<History*> history) {
+	const auto n = ChannelNumber(history->peer);
+	if (history->loadedAtBottom()
+		|| _newerRequested.contains(n)
+		|| _sliceRequested.contains(n)) {
+		return;
+	}
+	_newerRequested.emplace(n);
+	Backend::Instance().send(QJsonObject{
+		{ u"type"_q, u"history"_q },
+		{ u"n"_q, n },
+		{ u"limit"_q, kHistoryLimit },
+		{ u"after_id"_q, history->maxMsgId().bare },
+	});
+}
+
+void Chats::search(const QString &query, PeerData *inPeer, SearchDone done) {
+	const auto n = inPeer ? ChannelNumber(inPeer) : 0;
+	_searches[query + '|' + QString::number(n)] = std::move(done);
+	auto request = QJsonObject{
+		{ u"type"_q, u"search"_q },
+		{ u"query"_q, query },
+		{ u"limit"_q, 50 },
+	};
+	if (n) {
+		request.insert(u"n"_q, n);
+	}
+	Backend::Instance().send(request);
+}
+
+void Chats::applySearch(const QJsonObject &message) {
+	const auto n = message.value(u"n"_q).toInt();
+	const auto key = message.value(u"query"_q).toString()
+		+ '|'
+		+ QString::number(n);
+	const auto done = _searches.take(key);
+	if (!done || !*done) {
+		return;
+	}
+	auto items = std::vector<not_null<HistoryItem*>>();
+	for (const auto &value : message.value(u"results"_q).toArray()) {
+		const auto result = value.toObject();
+		const auto chatN = result.value(u"n"_q).toInt();
+		const auto chat = result.value(u"chat"_q).toObject();
+		if (!chat.isEmpty()) {
+			applyChatInfo(chatN, chat);
+		}
+		const auto history = _session->data().history(
+			ensureUser(chatN, QString()));
+		const auto msg = result.value(u"msg"_q).toObject();
+		const auto id = ReadMsgId(msg.value(u"id"_q));
+		if (const auto existing = _session->data().message(history->peer, id)) {
+			items.push_back(existing);
+		} else if (const auto item = makeItem(history, msg)) {
+			items.push_back(item); // как результаты поиска Telegram: без вставки в историю
+		}
+	}
+	(*done)(std::move(items));
 }
 
 void Chats::applyNewMessage(int n, const QJsonObject &message) {
@@ -1066,6 +1228,40 @@ bool HandleRequestFullPeer(not_null<PeerData*> peer) {
 		chats->requestProfile(peer->asUser());
 	}
 	return true;
+}
+
+bool HandleFirstLoad(not_null<History*> history, MsgId showAt) {
+	if (!IsDiscordPeer(history->peer)) {
+		return false;
+	}
+	if (const auto chats = Find(&history->session())) {
+		chats->loadAround(history, (showAt > 0) ? showAt : MsgId(0));
+	}
+	return true;
+}
+
+bool HandleLoadNewer(not_null<History*> history) {
+	if (!IsDiscordPeer(history->peer)) {
+		return false;
+	}
+	if (const auto chats = Find(&history->session())) {
+		chats->loadNewer(history);
+	}
+	return true;
+}
+
+void SearchDiscord(
+		not_null<Main::Session*> session,
+		const QString &query,
+		PeerData *inPeer,
+		Fn<void(std::vector<not_null<HistoryItem*>>)> done) {
+	if (const auto chats = Find(session)) {
+		chats->search(query, inPeer, std::move(done));
+	}
+}
+
+bool HasDiscordChats(not_null<Main::Session*> session) {
+	return Find(session) != nullptr && Backend::Instance().running();
 }
 
 bool HandleReadInbox(not_null<History*> history, MsgId tillId) {

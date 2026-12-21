@@ -2,6 +2,9 @@
 #include "nexgram/nexgram_profiles.h"
 
 #include "discord/discord_backend.h"
+#include "nexgram/nexgram_now_playing.h"
+#include "api/api_premium.h"
+#include "data/data_star_gift.h"
 #include "base/call_delayed.h"
 #include "core/application.h"
 #include "data/data_changes.h"
@@ -61,7 +64,8 @@ bool ProfileStyle::empty() const {
 		&& color < 0
 		&& profileColor < 0
 		&& !premium
-		&& avatar.isEmpty();
+		&& avatar.isEmpty()
+		&& gifts.empty();
 }
 
 QJsonObject ProfileStyle::toJson() const {
@@ -99,6 +103,13 @@ QJsonObject ProfileStyle::toJson() const {
 	if (!avatar.isEmpty()) {
 		result.insert(u"avatar"_q, QString::fromLatin1(avatar.toBase64()));
 	}
+	if (!gifts.empty()) {
+		auto list = QJsonArray();
+		for (const auto id : gifts) {
+			list.push_back(QString::number(id));
+		}
+		result.insert(u"gifts"_q, list);
+	}
 	return result;
 }
 
@@ -115,7 +126,7 @@ ProfileStyle ProfileStyle::FromJson(const QJsonObject &json) {
 	const auto color = json.value(u"color"_q).toInt(-1);
 	result.color = (color >= 0 && color <= 20) ? color : -1;
 	const auto profileColor = json.value(u"profile_color"_q).toInt(-1);
-	result.profileColor = (profileColor >= 0 && profileColor <= 15)
+	result.profileColor = (profileColor >= 0 && profileColor <= 63)
 		? profileColor
 		: -1;
 	result.premium = json.value(u"premium"_q).toBool();
@@ -123,6 +134,12 @@ ProfileStyle ProfileStyle::FromJson(const QJsonObject &json) {
 		json.value(u"avatar"_q).toString().toLatin1());
 	if (avatar.size() <= 300 * 1024) {
 		result.avatar = avatar;
+	}
+	for (const auto &value : json.value(u"gifts"_q).toArray()) {
+		const auto id = value.toString().toULongLong();
+		if (id && result.gifts.size() < 30) {
+			result.gifts.push_back(id);
+		}
 	}
 	return result;
 }
@@ -144,12 +161,14 @@ struct Profiles::Original {
 	PhotoId photoId = 0;
 	ImageLocation photo;
 	bool photoVideo = false;
+	int giftsCount = 0;
 
 	// Что мы поставили последним (чтобы отличить своё от серверного).
 	QString appliedName;
 	DocumentId appliedStatus = 0;
 	QString appliedAbout;
 	PhotoId appliedPhoto = 0;
+	int appliedGifts = -1;
 };
 
 // --- Profiles ------------------------------------------------------------------
@@ -167,6 +186,7 @@ Profiles::Profiles(not_null<Main::Session*> session) : _session(session) {
 		| Flag::Color
 		| Flag::ColorProfile
 		| Flag::BackgroundEmoji
+		| Flag::PeerGifts
 	) | rpl::on_next([=](const Data::PeerUpdate &update) {
 		if (const auto user = update.peer->asUser()) {
 			if (style(peerToUser(user->id))) {
@@ -181,6 +201,10 @@ Profiles::Profiles(not_null<Main::Session*> session) : _session(session) {
 	}, _lifetime);
 
 	applyAll();
+
+	if (_showNowPlaying) {
+		StartNowPlaying([=](QString text) { setOwnNowPlaying(text); });
+	}
 
 	// Чуть погодя — подтягиваем с сервера оформление собеседников из списка
 	// чатов (если синхронизация настроена — иначе бэкенд просто промолчит).
@@ -198,10 +222,13 @@ Profiles::Profiles(not_null<Main::Session*> session) : _session(session) {
 		}
 		ids.push_back(_session->userId());
 		requestSynced(ids);
+		requestGiftCatalog();
 	});
 }
 
-Profiles::~Profiles() = default;
+Profiles::~Profiles() {
+	StopNowPlaying();
+}
 
 Profiles *Profiles::Find(not_null<Main::Session*> session) {
 	const auto i = All.find(session);
@@ -266,6 +293,97 @@ void Profiles::setSynced(UserId id, ProfileStyle style) {
 	_updated.fire_copy(id);
 }
 
+QString Profiles::note(UserId id) const {
+	const auto i = _notes.find(id);
+	return (i != end(_notes)) ? i->second : QString();
+}
+
+void Profiles::setNote(UserId id, const QString &note) {
+	const auto text = note.trimmed().left(2000);
+	if (text == this->note(id)) {
+		return;
+	} else if (text.isEmpty()) {
+		_notes.remove(id);
+	} else {
+		_notes[id] = text;
+	}
+	save();
+	_updated.fire_copy(id);
+}
+
+QString Profiles::nowPlaying(UserId id) const {
+	if (id == _session->userId() && !_showNowPlaying) {
+		return QString();
+	}
+	const auto i = _nowPlaying.find(id);
+	return (i != end(_nowPlaying)) ? i->second : QString();
+}
+
+bool Profiles::showNowPlaying() const {
+	return _showNowPlaying;
+}
+
+void Profiles::setShowNowPlaying(bool show) {
+	if (_showNowPlaying == show) {
+		return;
+	}
+	_showNowPlaying = show;
+	save();
+	if (show) {
+		StartNowPlaying([=](QString text) { setOwnNowPlaying(text); });
+	} else {
+		StopNowPlaying();
+		setOwnNowPlaying(QString());
+	}
+	_updated.fire_copy(_session->userId());
+}
+
+void Profiles::setOwnNowPlaying(const QString &text) {
+	const auto self = _session->userId();
+	const auto value = _showNowPlaying ? text.left(120) : QString();
+	const auto was = _nowPlaying.find(self);
+	if ((was != end(_nowPlaying) ? was->second : QString()) == value) {
+		return;
+	}
+	if (value.isEmpty()) {
+		_nowPlaying.remove(self);
+	} else {
+		_nowPlaying[self] = value;
+	}
+	// Бэкенд отправит это в статус Discord и на сервер синхронизации.
+	Discord::Backend::Instance().send(QJsonObject{
+		{ u"type"_q, u"nex_now_playing"_q },
+		{ u"text"_q, value },
+	});
+	_updated.fire_copy(self);
+}
+
+const std::vector<Data::StarGift> &Profiles::giftCatalog() const {
+	return _giftCatalog;
+}
+
+rpl::producer<> Profiles::giftCatalogUpdated() const {
+	return _giftCatalogUpdated.events();
+}
+
+void Profiles::requestGiftCatalog() {
+	if (_giftApi) {
+		return; // уже грузится или загружен
+	}
+	_giftApi = std::make_unique<Api::PremiumGiftCodeOptions>(
+		_session->user());
+	_giftLifetime = _giftApi->requestStarGifts(
+	) | rpl::on_error_done([=](const QString &error) {
+		LOG(("Nexgram: gift catalog failed: %1").arg(error));
+		_giftLifetime.destroy();
+		_giftApi = nullptr; // можно попробовать снова позже
+	}, [=] {
+		_giftCatalog = _giftApi->starGifts();
+		_giftCatalogUpdated.fire({});
+		_giftLifetime.destroy();
+	});
+}
+
 rpl::producer<UserId> Profiles::updated() const {
 	return _updated.events();
 }
@@ -297,6 +415,27 @@ void Profiles::handleBackend(const QJsonObject &message) {
 	// что действительно поменялось, и сохраняем файл один раз.
 	const auto styles = message.value(u"styles"_q).toObject();
 	auto changed = std::vector<UserId>();
+
+	// «Сейчас слушает» — не сохраняем на диск, только в памяти.
+	const auto statuses = message.value(u"status"_q).toObject();
+	for (auto i = statuses.begin(); i != statuses.end(); ++i) {
+		const auto id = UserId(i.key().toULongLong());
+		if (!id || id == _session->userId()) {
+			continue;
+		}
+		const auto text = i.value().toString().left(120);
+		const auto was = _nowPlaying.find(id);
+		const auto old = (was != end(_nowPlaying)) ? was->second : QString();
+		if (old == text) {
+			continue;
+		} else if (text.isEmpty()) {
+			_nowPlaying.remove(id);
+		} else {
+			_nowPlaying[id] = text;
+		}
+		_updated.fire_copy(id);
+	}
+
 	for (auto i = styles.begin(); i != styles.end(); ++i) {
 		const auto id = UserId(i.key().toULongLong());
 		if (!id || id == _session->userId()) {
@@ -321,6 +460,7 @@ void Profiles::handleBackend(const QJsonObject &message) {
 		return;
 	}
 	save();
+
 	for (const auto id : changed) {
 		if (const auto user = _session->data().userLoaded(id)) {
 			apply(user);
@@ -347,6 +487,13 @@ void Profiles::load() {
 	readMap(u"local"_q, _local);
 	readMap(u"synced"_q, _synced);
 	_own = ProfileStyle::FromJson(json.value(u"own"_q).toObject());
+	const auto notes = json.value(u"notes"_q).toObject();
+	for (auto i = notes.begin(); i != notes.end(); ++i) {
+		if (const auto id = UserId(i.key().toULongLong())) {
+			_notes[id] = i.value().toString().left(2000);
+		}
+	}
+	_showNowPlaying = json.value(u"show_now_playing"_q).toBool();
 }
 
 void Profiles::save() const {
@@ -357,10 +504,16 @@ void Profiles::save() const {
 		}
 		return object;
 	};
+	auto notes = QJsonObject();
+	for (const auto &[id, note] : _notes) {
+		notes.insert(QString::number(id.bare), note);
+	}
 	const auto json = QJsonObject{
 		{ u"local"_q, writeMap(_local) },
 		{ u"synced"_q, writeMap(_synced) },
 		{ u"own"_q, _own.toJson() },
+		{ u"notes"_q, notes },
+		{ u"show_now_playing"_q, _showNowPlaying },
 	};
 	QDir().mkpath(cWorkingDir() + u"tdata/nexgram"_q);
 	auto file = QFile(StoragePath());
@@ -406,6 +559,7 @@ void Profiles::apply(not_null<UserData*> user) {
 		original->photoId = user->userpicPhotoId();
 		original->photo = user->userpicLocation();
 		original->photoVideo = user->userpicHasVideo();
+		original->giftsCount = user->peerGiftsCount();
 	}
 	const auto o = original.get();
 	const auto s = maybe.value_or(ProfileStyle());
@@ -518,6 +672,15 @@ void Profiles::apply(not_null<UserData*> user) {
 		o->appliedPhoto = 0;
 		flags |= Flag::Photo;
 	}
+
+	// Подарки в витрине: счётчик, чтобы вкладка «Подарки» появилась
+	// в профиле. Сами подарки подставляет info_peer_gifts_widget.cpp.
+	if (o->appliedGifts >= 0 && user->peerGiftsCount() != o->appliedGifts) {
+		o->giftsCount = user->peerGiftsCount(); // сервер прислал новое
+	}
+	const auto wantGifts = o->giftsCount + int(s.gifts.size());
+	o->appliedGifts = wantGifts;
+	user->setPeerGiftsCount(wantGifts); // сам сообщает об изменении
 
 	if (flags) {
 		_session->changes().peerUpdated(user, flags);

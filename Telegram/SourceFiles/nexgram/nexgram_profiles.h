@@ -18,6 +18,14 @@
 
 class UserData;
 
+namespace Api {
+class PremiumGiftCodeOptions;
+} // namespace Api
+
+namespace Data {
+struct StarGift;
+} // namespace Data
+
 namespace Main {
 class Session;
 } // namespace Main
@@ -36,6 +44,7 @@ struct ProfileStyle {
 	int profileColor = -1;                 // цвет профиля (0..15)
 	bool premium = false;                  // значок Premium
 	QByteArray avatar;                     // PNG, до ~200 КБ
+	std::vector<uint64> gifts;             // ID подарков в витрине (до 30)
 
 	[[nodiscard]] bool empty() const;
 	[[nodiscard]] QJsonObject toJson() const;
@@ -60,6 +69,21 @@ public:
 
 	void setSynced(UserId id, ProfileStyle style);
 
+	// Заметка о пользователе — только у тебя, никуда не уходит.
+	[[nodiscard]] QString note(UserId id) const;
+	void setNote(UserId id, const QString &note);
+
+	// «Сейчас слушает» (с сервера синхронизации; своё — с этого компа).
+	[[nodiscard]] QString nowPlaying(UserId id) const;
+	[[nodiscard]] bool showNowPlaying() const;
+	void setShowNowPlaying(bool show);
+	void setOwnNowPlaying(const QString &text);
+
+	// Каталог подарков Telegram (для витрины). Грузится один раз.
+	[[nodiscard]] const std::vector<Data::StarGift> &giftCatalog() const;
+	[[nodiscard]] rpl::producer<> giftCatalogUpdated() const;
+	void requestGiftCatalog();
+
 	// Что-то поменялось у пользователя (для обновления карточек).
 	[[nodiscard]] rpl::producer<UserId> updated() const;
 
@@ -82,6 +106,13 @@ private:
 	ProfileStyle _own;
 	base::flat_map<UserId, std::unique_ptr<Original>> _originals;
 	base::flat_map<UserId, crl::time> _requested;
+	base::flat_map<UserId, QString> _notes;
+	base::flat_map<UserId, QString> _nowPlaying;
+	bool _showNowPlaying = false;
+	std::unique_ptr<Api::PremiumGiftCodeOptions> _giftApi;
+	std::vector<Data::StarGift> _giftCatalog;
+	rpl::event_stream<> _giftCatalogUpdated;
+	rpl::lifetime _giftLifetime;
 	rpl::event_stream<UserId> _updated;
 	rpl::lifetime _lifetime;
 

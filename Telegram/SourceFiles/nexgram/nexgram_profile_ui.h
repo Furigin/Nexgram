@@ -33,4 +33,7 @@ void StyleBox(
 // Окно синхронизации: адрес сервера, подтверждение через бота.
 void SyncBox(not_null<Ui::GenericBox*> box);
 
+// Окно плагинов на Python: список, ошибки, перезагрузка, папка.
+void PluginsBox(not_null<Ui::GenericBox*> box);
+
 } // namespace Nexgram

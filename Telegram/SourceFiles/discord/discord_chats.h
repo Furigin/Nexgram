@@ -69,6 +69,16 @@ public:
 	// Догрузка старой истории при прокрутке вверх (из HistoryWidget).
 	void loadOlder(not_null<History*> history);
 
+	// Переход к сообщению, которого нет в загруженной части (из HistoryWidget):
+	// грузим кусок истории вокруг него. Без msgId — заново последние сообщения.
+	void loadAround(not_null<History*> history, MsgId msgId);
+	// Прокрутка вниз после перехода к старому сообщению.
+	void loadNewer(not_null<History*> history);
+
+	// Поиск по локальной базе бэкенда (в чате или по всем Discord-чатам).
+	using SearchDone = Fn<void(std::vector<not_null<HistoryItem*>>)>;
+	void search(const QString &query, PeerData *inPeer, SearchDone done);
+
 	// Профиль собеседника (из ApiWrap::requestFullPeer).
 	void requestProfile(not_null<UserData*> user);
 
@@ -94,6 +104,12 @@ private:
 	void applyChats(const QJsonArray &chats);
 	void applyHistory(int n, const QJsonArray &messages);
 	void applyNewMessage(int n, const QJsonObject &message);
+	void applySlice(int n, const QJsonObject &message);
+	void applyNewer(int n, const QJsonObject &message);
+	void applySearch(const QJsonObject &message);
+	[[nodiscard]] HistoryItem *itemFor(
+		not_null<History*> history,
+		const QJsonObject &message);
 	void applySent(const QJsonObject &message);
 	void applyTyping(int n);
 	void applyEdited(int n, const QJsonObject &message);
@@ -126,6 +142,9 @@ private:
 	base::flat_set<int> _historyLoaded;          // история уже в AyuGram
 	base::flat_set<int> _historyRequested;       // запросили, ждём ответа
 	base::flat_set<int> _olderRequested;         // ждём старые сообщения
+	base::flat_set<int> _newerRequested;         // ждём новые (после перехода)
+	base::flat_map<int, MsgId> _sliceRequested;  // ждём кусок (переход/перезагрузка)
+	base::flat_map<QString, SearchDone> _searches; // "запрос|n" -> колбэк
 	base::flat_map<QString, PendingSend> _pending; // nonce -> отправка
 	base::flat_map<int, MsgId> _readSent;          // n -> до чего отметили прочтение
 	base::flat_map<int, crl::time> _profileRequested; // n -> когда запросили профиль
@@ -155,6 +174,17 @@ private:
 	const Api::SendAction &action);
 [[nodiscard]] bool HandleLoadOlder(not_null<History*> history);
 [[nodiscard]] bool HandleRequestFullPeer(not_null<PeerData*> peer);
+[[nodiscard]] bool HandleFirstLoad(not_null<History*> history, MsgId showAt);
+[[nodiscard]] bool HandleLoadNewer(not_null<History*> history);
+
+// Поиск по Discord из списка чатов. inPeer — Discord-чат (поиск в нём)
+// или nullptr (общий поиск). done вызывается позже, на главном потоке.
+void SearchDiscord(
+	not_null<Main::Session*> session,
+	const QString &query,
+	PeerData *inPeer,
+	Fn<void(std::vector<not_null<HistoryItem*>>)> done);
+[[nodiscard]] bool HasDiscordChats(not_null<Main::Session*> session);
 [[nodiscard]] bool HandleEditMessage(
 	not_null<HistoryItem*> item,
 	const QString &text);

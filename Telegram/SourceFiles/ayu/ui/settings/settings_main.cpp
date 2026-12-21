@@ -142,6 +142,14 @@ void BuildCategories(SectionBuilder &builder) {
 				controller->show(Box(Nexgram::SyncBox));
 			},
 		});
+		builder.addButton({
+			.id = u"nexgram/plugins"_q,
+			.title = rpl::single(u"Плагины (Nexgram)"_q),
+			.icon = { &st::menuIconSettings },
+			.onClick = [=] {
+				controller->show(Box(Nexgram::PluginsBox));
+			},
+		});
 	}
 	builder.addSectionButton({
 		.title = tr::ayu_CategoryFilters(),
