@@ -112,6 +112,7 @@ private:
 		const QJsonObject &message);
 	void applySent(const QJsonObject &message);
 	void applyTyping(int n);
+	void applyPresence(const QJsonObject &message);
 	void applyEdited(int n, const QJsonObject &message);
 	void applyDeleted(int n, MsgId id);
 	void applyReactions(not_null<HistoryItem*> item, const QJsonArray &list);

@@ -16,6 +16,7 @@
 
 #include <QtCore/QJsonObject>
 
+class PeerData;
 class UserData;
 
 namespace Api {
@@ -45,6 +46,8 @@ struct ProfileStyle {
 	bool premium = false;                  // значок Premium
 	QByteArray avatar;                     // PNG, до ~200 КБ
 	std::vector<uint64> gifts;             // ID подарков в витрине (до 30)
+	QByteArray cover;                      // обложка шапки профиля (JPEG)
+	QByteArray avatarGif;                  // анимированная аватарка (GIF)
 
 	[[nodiscard]] bool empty() const;
 	[[nodiscard]] QJsonObject toJson() const;
@@ -77,7 +80,17 @@ public:
 	[[nodiscard]] QString nowPlaying(UserId id) const;
 	[[nodiscard]] bool showNowPlaying() const;
 	void setShowNowPlaying(bool show);
-	void setOwnNowPlaying(const QString &text);
+	void setOwnNowPlaying(const QString &text, const QByteArray &cover = {});
+	// Обложка трека (JPEG) к «сейчас слушает».
+	[[nodiscard]] QByteArray nowPlayingCover(UserId id) const;
+
+	// Чем занят собеседник Discord: «🎮 Играет в …» (из его статуса).
+	[[nodiscard]] QString activity(UserId id) const;
+	void setActivity(UserId id, const QString &text);
+
+	// Обложка шапки профиля и GIF-аватарка (с учётом приоритета оформлений).
+	[[nodiscard]] QImage coverImage(UserId id) const;
+	[[nodiscard]] QByteArray animatedAvatar(UserId id) const;
 
 	// Каталог подарков Telegram (для витрины). Грузится один раз.
 	[[nodiscard]] const std::vector<Data::StarGift> &giftCatalog() const;
@@ -108,6 +121,9 @@ private:
 	base::flat_map<UserId, crl::time> _requested;
 	base::flat_map<UserId, QString> _notes;
 	base::flat_map<UserId, QString> _nowPlaying;
+	base::flat_map<UserId, QByteArray> _nowPlayingCovers;
+	base::flat_map<UserId, QString> _activities;
+	mutable base::flat_map<UserId, std::pair<size_t, QImage>> _coverCache;
 	bool _showNowPlaying = false;
 	std::unique_ptr<Api::PremiumGiftCodeOptions> _giftApi;
 	std::vector<Data::StarGift> _giftCatalog;
@@ -120,5 +136,9 @@ private:
 
 // Подписаться на сессии (вызывается из Discord::Start()).
 void AttachToSessions();
+
+// Для шапки профиля (info_profile_top_bar.cpp): своя обложка и GIF-аватарка.
+[[nodiscard]] QImage ProfileCover(not_null<PeerData*> peer);
+[[nodiscard]] QByteArray ProfileAnimatedAvatar(not_null<PeerData*> peer);
 
 } // namespace Nexgram

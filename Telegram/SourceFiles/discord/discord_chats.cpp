@@ -25,6 +25,7 @@
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
+#include "nexgram/nexgram_profiles.h"
 #include "settings.h"
 #include "ui/chat/attach/attach_prepare.h"
 #include "ui/image/image_location.h"
@@ -163,6 +164,8 @@ void Chats::handle(const QJsonObject &message) {
 		applySent(message);
 	} else if (type == u"typing"_q) {
 		applyTyping(message.value(u"n"_q).toInt());
+	} else if (type == u"presence"_q) {
+		applyPresence(message);
 	} else if (type == u"edited"_q) {
 		applyEdited(
 			message.value(u"n"_q).toInt(),
@@ -773,6 +776,38 @@ void Chats::applySent(const QJsonObject &message) {
 		{ u"text"_q, pending.text },
 		{ u"date"_q, message.value(u"date"_q) },
 	});
+}
+
+void Chats::applyPresence(const QJsonObject &message) {
+	const auto n = message.value(u"n"_q).toInt();
+	const auto user = _session->data().userLoaded(UserId(FakeUserId(n)));
+	if (!user) {
+		return;
+	}
+	// «В сети» — как у Telegram: онлайн до момента в будущем.
+	// Ушёл из сети — «был(а) только что»; при старте неизвестно когда —
+	// «был(а) недавно».
+	const auto status = message.value(u"status"_q).toString();
+	const auto online = (status == u"online"_q)
+		|| (status == u"idle"_q)
+		|| (status == u"dnd"_q);
+	const auto now = base::unixtime::now();
+	const auto lastseen = online
+		? Data::LastseenStatus::OnlineTill(now + 24 * 3600)
+		: message.value(u"initial"_q).toBool()
+		? Data::LastseenStatus::Recently()
+		: Data::LastseenStatus::OnlineTill(now);
+	if (user->updateLastseen(lastseen)) {
+		_session->changes().peerUpdated(
+			user,
+			Data::PeerUpdate::Flag::OnlineStatus);
+	}
+	// «Играет в …» — строкой в профиле (блок Nexgram).
+	if (const auto profiles = Nexgram::Profiles::Find(_session)) {
+		profiles->setActivity(
+			peerToUser(user->id),
+			message.value(u"activity"_q).toString());
+	}
 }
 
 void Chats::applyTyping(int n) {

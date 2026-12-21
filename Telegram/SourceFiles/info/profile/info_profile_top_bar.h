@@ -350,6 +350,12 @@ private:
 	bool _hasGradientBg = false;
 	std::optional<QColor> _solidBg;
 	QImage _cachedGradient;
+
+	// [Nexgram] Своя обложка шапки и GIF-аватарка из оформления профиля.
+	struct NexAnimatedAvatar;
+	void nexRefreshAnimatedAvatar();
+	QImage _nexCover;
+	std::unique_ptr<NexAnimatedAvatar> _nexAnimated;
 	QPainterPath _cachedClipPath;
 	std::unique_ptr<Ui::Text::CustomEmoji> _patternEmoji;
 	QImage _basePatternImage;

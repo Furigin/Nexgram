@@ -152,6 +152,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/utils/qt_key_modifiers_extended.h"
 #include "ayu/utils/telegram_helpers.h"
 #include "styles/style_ayu_icons.h"
+#include "nexgram/nexgram_chat_themes.h" // [Nexgram]
 
 
 namespace Window {
@@ -2021,6 +2022,14 @@ void Filler::fillHistoryActions() {
 	addCreatePoll();
 	addCreateTodoList();
 	addThemeEdit();
+	// [Nexgram] Свой фон чата — локально, видишь только ты.
+	{
+		const auto peer = _peer;
+		const auto controller = _controller;
+		_addAction(u"Фон чата (Nexgram)"_q, [=] {
+			controller->show(Box(Nexgram::ChatThemeBox, controller, peer));
+		}, &st::menuIconPalette);
+	}
 	addToggleNoForwards();
 	addViewDiscussion();
 	addDirectMessages();

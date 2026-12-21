@@ -11,4 +11,15 @@ namespace Nexgram {
 	return u"Nexgram"_q;
 }
 
+// Версия Nexgram (своя, не AyuGram). Обновления сравниваются с тегом
+// последнего релиза на GitHub: v0.5.0 и т.п.
+[[nodiscard]] inline QString Version() {
+	return u"0.5.0"_q;
+}
+
+// Репозиторий с исходниками и релизами.
+[[nodiscard]] inline QString Repository() {
+	return u"Furigin/Nexgram"_q;
+}
+
 } // namespace Nexgram

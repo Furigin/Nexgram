@@ -10,8 +10,9 @@ namespace Nexgram {
 
 // Запустить опрос (раз в 10 секунд, в отдельном потоке). callback
 // вызывается на главном потоке, только когда трек поменялся:
-// «Исполнитель — Название» или пустая строка (ничего не играет).
-void StartNowPlaying(Fn<void(QString)> callback);
+// «Исполнитель — Название» или пустая строка (ничего не играет),
+// и обложка трека — маленький JPEG 96×96 (или пусто).
+void StartNowPlaying(Fn<void(QString, QByteArray)> callback);
 void StopNowPlaying();
 
 } // namespace Nexgram

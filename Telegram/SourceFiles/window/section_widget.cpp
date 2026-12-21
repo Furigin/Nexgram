@@ -43,6 +43,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ayu_settings.h"
+#include "nexgram/nexgram_chat_themes.h" // [Nexgram]
 
 
 namespace Window {
@@ -583,6 +584,9 @@ auto ChatThemeValueFromPeer(
 	not_null<SessionController*> controller,
 	not_null<PeerData*> peer)
 -> rpl::producer<std::shared_ptr<Ui::ChatTheme>> {
+	// [Nexgram] Свой фон чата (если задан) — до чтения обоев.
+	Nexgram::ApplyChatLook(peer);
+
 	auto cloud = rpl::combine(
 		MaybeCloudThemeValueFromPeer(peer),
 		AyuSettings::getInstance().disableCustomBackgroundsValue()

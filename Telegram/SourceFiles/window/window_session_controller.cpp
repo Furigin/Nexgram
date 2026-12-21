@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_session_controller.h"
+#include "nexgram/nexgram_chat_themes.h" // [Nexgram]
 
 #include "api/api_cloud_password.h"
 #include "api/api_text_entities.h"
@@ -4123,7 +4124,10 @@ Ui::ChatThemeBackgroundData SessionController::backgroundData(
 	const auto &paper = theme.paper;
 	const auto &media = theme.media;
 	const auto paperPath = media ? media->owner()->filepath() : QString();
-	const auto paperBytes = media ? media->bytes() : QByteArray();
+	// [Nexgram] Локальный фон чата: картинка берётся из tdata/nexgram/walls.
+	const auto paperBytes = media
+		? media->bytes()
+		: Nexgram::ChatLookBytes(paper.id());
 	const auto gzipSvg = media && media->owner()->isPatternWallPaperSVG();
 	const auto &colors = paper.backgroundColors();
 	const auto isPattern = paper.isPattern();

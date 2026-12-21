@@ -65,7 +65,9 @@ bool ProfileStyle::empty() const {
 		&& profileColor < 0
 		&& !premium
 		&& avatar.isEmpty()
-		&& gifts.empty();
+		&& gifts.empty()
+		&& cover.isEmpty()
+		&& avatarGif.isEmpty();
 }
 
 QJsonObject ProfileStyle::toJson() const {
@@ -103,6 +105,14 @@ QJsonObject ProfileStyle::toJson() const {
 	if (!avatar.isEmpty()) {
 		result.insert(u"avatar"_q, QString::fromLatin1(avatar.toBase64()));
 	}
+	if (!cover.isEmpty()) {
+		result.insert(u"cover"_q, QString::fromLatin1(cover.toBase64()));
+	}
+	if (!avatarGif.isEmpty()) {
+		result.insert(
+			u"avatar_gif"_q,
+			QString::fromLatin1(avatarGif.toBase64()));
+	}
 	if (!gifts.empty()) {
 		auto list = QJsonArray();
 		for (const auto id : gifts) {
@@ -134,6 +144,16 @@ ProfileStyle ProfileStyle::FromJson(const QJsonObject &json) {
 		json.value(u"avatar"_q).toString().toLatin1());
 	if (avatar.size() <= 300 * 1024) {
 		result.avatar = avatar;
+	}
+	const auto cover = QByteArray::fromBase64(
+		json.value(u"cover"_q).toString().toLatin1());
+	if (cover.size() <= 400 * 1024) {
+		result.cover = cover;
+	}
+	const auto gif = QByteArray::fromBase64(
+		json.value(u"avatar_gif"_q).toString().toLatin1());
+	if (gif.size() <= 800 * 1024) {
+		result.avatarGif = gif;
 	}
 	for (const auto &value : json.value(u"gifts"_q).toArray()) {
 		const auto id = value.toString().toULongLong();
@@ -169,6 +189,7 @@ struct Profiles::Original {
 	QString appliedAbout;
 	PhotoId appliedPhoto = 0;
 	int appliedGifts = -1;
+	size_t appliedCover = 0;
 };
 
 // --- Profiles ------------------------------------------------------------------
@@ -203,7 +224,9 @@ Profiles::Profiles(not_null<Main::Session*> session) : _session(session) {
 	applyAll();
 
 	if (_showNowPlaying) {
-		StartNowPlaying([=](QString text) { setOwnNowPlaying(text); });
+		StartNowPlaying([=](QString text, QByteArray cover) {
+			setOwnNowPlaying(text, cover);
+		});
 	}
 
 	// Чуть погодя — подтягиваем с сервера оформление собеседников из списка
@@ -330,7 +353,9 @@ void Profiles::setShowNowPlaying(bool show) {
 	_showNowPlaying = show;
 	save();
 	if (show) {
-		StartNowPlaying([=](QString text) { setOwnNowPlaying(text); });
+		StartNowPlaying([=](QString text, QByteArray cover) {
+			setOwnNowPlaying(text, cover);
+		});
 	} else {
 		StopNowPlaying();
 		setOwnNowPlaying(QString());
@@ -338,7 +363,9 @@ void Profiles::setShowNowPlaying(bool show) {
 	_updated.fire_copy(_session->userId());
 }
 
-void Profiles::setOwnNowPlaying(const QString &text) {
+void Profiles::setOwnNowPlaying(
+		const QString &text,
+		const QByteArray &cover) {
 	const auto self = _session->userId();
 	const auto value = _showNowPlaying ? text.left(120) : QString();
 	const auto was = _nowPlaying.find(self);
@@ -347,15 +374,69 @@ void Profiles::setOwnNowPlaying(const QString &text) {
 	}
 	if (value.isEmpty()) {
 		_nowPlaying.remove(self);
+		_nowPlayingCovers.remove(self);
 	} else {
 		_nowPlaying[self] = value;
+		if (cover.isEmpty()) {
+			_nowPlayingCovers.remove(self);
+		} else {
+			_nowPlayingCovers[self] = cover;
+		}
 	}
 	// Бэкенд отправит это в статус Discord и на сервер синхронизации.
 	Discord::Backend::Instance().send(QJsonObject{
 		{ u"type"_q, u"nex_now_playing"_q },
 		{ u"text"_q, value },
+		{ u"cover"_q, value.isEmpty()
+			? QString()
+			: QString::fromLatin1(cover.toBase64()) },
 	});
 	_updated.fire_copy(self);
+}
+
+QByteArray Profiles::nowPlayingCover(UserId id) const {
+	if (nowPlaying(id).isEmpty()) {
+		return QByteArray();
+	}
+	const auto i = _nowPlayingCovers.find(id);
+	return (i != end(_nowPlayingCovers)) ? i->second : QByteArray();
+}
+
+QString Profiles::activity(UserId id) const {
+	const auto i = _activities.find(id);
+	return (i != end(_activities)) ? i->second : QString();
+}
+
+void Profiles::setActivity(UserId id, const QString &text) {
+	const auto value = text.trimmed().left(160);
+	if (activity(id) == value) {
+		return;
+	} else if (value.isEmpty()) {
+		_activities.remove(id);
+	} else {
+		_activities[id] = value;
+	}
+	_updated.fire_copy(id);
+}
+
+QImage Profiles::coverImage(UserId id) const {
+	const auto maybe = style(id);
+	if (!maybe || maybe->cover.isEmpty()) {
+		return QImage();
+	}
+	const auto key = qHash(maybe->cover);
+	const auto i = _coverCache.find(id);
+	if (i != end(_coverCache) && i->second.first == key) {
+		return i->second.second;
+	}
+	auto image = QImage::fromData(maybe->cover);
+	_coverCache[id] = { key, image };
+	return image;
+}
+
+QByteArray Profiles::animatedAvatar(UserId id) const {
+	const auto maybe = style(id);
+	return maybe ? maybe->avatarGif : QByteArray();
 }
 
 const std::vector<Data::StarGift> &Profiles::giftCatalog() const {
@@ -415,6 +496,22 @@ void Profiles::handleBackend(const QJsonObject &message) {
 	// что действительно поменялось, и сохраняем файл один раз.
 	const auto styles = message.value(u"styles"_q).toObject();
 	auto changed = std::vector<UserId>();
+
+	// Обложки треков (JPEG в base64).
+	const auto covers = message.value(u"covers"_q).toObject();
+	for (auto i = covers.begin(); i != covers.end(); ++i) {
+		const auto id = UserId(i.key().toULongLong());
+		if (!id || id == _session->userId()) {
+			continue;
+		}
+		const auto bytes = QByteArray::fromBase64(
+			i.value().toString().toLatin1());
+		if (bytes.isEmpty() || bytes.size() > 16 * 1024) {
+			_nowPlayingCovers.remove(id);
+		} else {
+			_nowPlayingCovers[id] = bytes;
+		}
+	}
 
 	// «Сейчас слушает» — не сохраняем на диск, только в памяти.
 	const auto statuses = message.value(u"status"_q).toObject();
@@ -673,6 +770,14 @@ void Profiles::apply(not_null<UserData*> user) {
 		flags |= Flag::Photo;
 	}
 
+	// Обложка и GIF-аватарка рисуются в шапке профиля — сообщаем ей.
+	const auto coverKey = qHash(s.cover) ^ (qHash(s.avatarGif) << 1);
+	if (coverKey != o->appliedCover) {
+		o->appliedCover = coverKey;
+		_coverCache.remove(id);
+		flags |= Flag::ColorProfile;
+	}
+
 	// Подарки в витрине: счётчик, чтобы вкладка «Подарки» появилась
 	// в профиле. Сами подарки подставляет info_peer_gifts_widget.cpp.
 	if (o->appliedGifts >= 0 && user->peerGiftsCount() != o->appliedGifts) {
@@ -688,6 +793,20 @@ void Profiles::apply(not_null<UserData*> user) {
 	if (!maybe) {
 		_originals.remove(id); // всё вернули — оригинал больше не нужен
 	}
+}
+
+QImage ProfileCover(not_null<PeerData*> peer) {
+	const auto user = peer->asUser();
+	const auto profiles = user ? Profiles::Find(&peer->session()) : nullptr;
+	return profiles ? profiles->coverImage(peerToUser(user->id)) : QImage();
+}
+
+QByteArray ProfileAnimatedAvatar(not_null<PeerData*> peer) {
+	const auto user = peer->asUser();
+	const auto profiles = user ? Profiles::Find(&peer->session()) : nullptr;
+	return profiles
+		? profiles->animatedAvatar(peerToUser(user->id))
+		: QByteArray();
 }
 
 void AttachToSessions() {

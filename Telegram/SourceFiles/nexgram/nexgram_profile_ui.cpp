@@ -84,6 +84,27 @@ public:
 	return bytes;
 }
 
+// Обложка шапки профиля: до 1280×480, JPEG, не больше ~400 КБ.
+[[nodiscard]] QByteArray PrepareCover(const QImage &source) {
+	if (source.isNull()) {
+		return {};
+	}
+	const auto image = source.scaled(
+		QSize(1280, 480),
+		Qt::KeepAspectRatio,
+		Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
+	for (auto quality = 88; quality >= 40; quality -= 12) {
+		auto bytes = QByteArray();
+		auto buffer = QBuffer(&bytes);
+		buffer.open(QIODevice::WriteOnly);
+		image.save(&buffer, "JPG", quality);
+		if (bytes.size() <= 400 * 1024) {
+			return bytes;
+		}
+	}
+	return {};
+}
+
 // Палитра: ряд цветных кружков. Первый, перечёркнутый, — «не менять».
 class ColorPicker final : public Ui::RpWidget {
 public:
@@ -296,6 +317,78 @@ void GiftsBox(
 	box->addButton(rpl::single(u"Отмена"_q), [=] { box->closeBox(); });
 }
 
+// Строка «Слушает» в профиле: обложка трека слева, название справа.
+void AddNowPlayingRow(
+		not_null<Ui::VerticalLayout*> layout,
+		not_null<Profiles*> profiles,
+		UserId userId) {
+	struct State {
+		rpl::variable<QString> text;
+		QImage cover;
+	};
+	const auto wrap = layout->add(object_ptr<Ui::SlideWrap<Ui::RpWidget>>(
+		layout,
+		object_ptr<Ui::RpWidget>(layout)));
+	const auto row = wrap->entity();
+	const auto state = row->lifetime().make_state<State>();
+	const auto side = style::ConvertScale(44);
+	const auto padding = st::boxRowPadding;
+	row->resize(row->width(), side + style::ConvertScale(12));
+
+	const auto title = Ui::CreateChild<Ui::FlatLabel>(
+		row,
+		rpl::single(u"Слушает сейчас"_q),
+		st::defaultFlatLabel);
+	title->setTextColorOverride(st::windowSubTextFg->c);
+	const auto track = Ui::CreateChild<Ui::FlatLabel>(
+		row,
+		state->text.value(),
+		st::defaultFlatLabel);
+
+	const auto refresh = [=] {
+		state->text = profiles->nowPlaying(userId);
+		const auto bytes = profiles->nowPlayingCover(userId);
+		state->cover = bytes.isEmpty() ? QImage() : QImage::fromData(bytes);
+		row->update();
+	};
+	row->widthValue() | rpl::on_next([=](int width) {
+		const auto left = padding.left() + side + style::ConvertScale(12);
+		const auto available = std::max(width - left - padding.right(), 10);
+		title->resizeToWidth(available);
+		track->resizeToWidth(available);
+		title->moveToLeft(left, style::ConvertScale(6));
+		track->moveToLeft(left, style::ConvertScale(6) + title->height());
+	}, row->lifetime());
+	row->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(row);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto rect = QRect(
+			padding.left(),
+			style::ConvertScale(6),
+			side,
+			side);
+		auto path = QPainterPath();
+		path.addRoundedRect(rect, side / 6., side / 6.);
+		if (state->cover.isNull()) {
+			p.fillPath(path, st::windowBgOver);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(rect, Qt::AlignCenter, u"🎵"_q);
+		} else {
+			p.setClipPath(path);
+			p.drawImage(rect, state->cover);
+		}
+	}, row->lifetime());
+
+	wrap->toggleOn(state->text.value() | rpl::map([](const QString &text) {
+		return !text.isEmpty();
+	}), anim::type::instant);
+	profiles->updated(
+	) | rpl::filter([=](UserId id) {
+		return id == userId;
+	}) | rpl::on_next(refresh, row->lifetime());
+	refresh();
+}
+
 } // namespace
 
 void AddProfileBlock(
@@ -312,12 +405,15 @@ void AddProfileBlock(
 	auto content = object_ptr<Ui::VerticalLayout>(blocks.layout());
 	const auto layout = content.data();
 
-	// «Слушает…» и твоя заметка о пользователе.
+	// «Слушает…» с обложкой трека.
+	AddNowPlayingRow(layout, profiles, userId);
+
+	// Чем занят в Discord и твоя заметка о пользователе.
 	const auto infoText = [=] {
 		auto lines = QStringList();
-		const auto playing = profiles->nowPlaying(userId);
-		if (!playing.isEmpty()) {
-			lines.push_back(u"🎵 Слушает: "_q + playing);
+		const auto activity = profiles->activity(userId);
+		if (!activity.isEmpty()) {
+			lines.push_back(activity);
 		}
 		const auto note = profiles->note(userId);
 		if (!note.isEmpty()) {
@@ -607,6 +703,89 @@ void StyleBox(
 				state->style.avatar = PrepareAvatar(image);
 				state->avatarLabel = avatarText(state->style.avatar);
 			});
+	});
+
+	// Обложка шапки профиля (вместо цветного фона).
+	const auto coverText = [](const QByteArray &cover) {
+		return cover.isEmpty()
+			? u"Обложка профиля: нет (нажми, чтобы выбрать картинку)"_q
+			: u"Обложка профиля: выбрана (нажми, чтобы сменить)"_q;
+	};
+	const auto coverLabel = box->lifetime().make_state<rpl::variable<QString>>(
+		coverText(state->style.cover));
+	const auto coverButton = box->addRow(object_ptr<Ui::SettingsButton>(
+		box,
+		coverLabel->value(),
+		st::settingsButtonNoIcon));
+	coverButton->setClickedCallback([=] {
+		FileDialog::GetOpenPath(
+			box.get(),
+			u"Картинка для обложки"_q,
+			FileDialog::ImagesFilter(),
+			[=](FileDialog::OpenResult &&result) {
+				const auto image = !result.remoteContent.isEmpty()
+					? QImage::fromData(result.remoteContent)
+					: !result.paths.isEmpty()
+					? QImage(result.paths.front())
+					: QImage();
+				state->style.cover = PrepareCover(image);
+				*coverLabel = coverText(state->style.cover);
+			});
+	});
+
+	// Анимированная аватарка: GIF до 800 КБ (крутится в шапке профиля,
+	// первый кадр — обычная аватарка в списках).
+	const auto gifText = [](const QByteArray &gif) {
+		return gif.isEmpty()
+			? u"GIF-аватарка: нет (нажми, чтобы выбрать .gif до 800 КБ)"_q
+			: u"GIF-аватарка: выбрана (%1 КБ)"_q.arg(gif.size() / 1024);
+	};
+	const auto gifLabel = box->lifetime().make_state<rpl::variable<QString>>(
+		gifText(state->style.avatarGif));
+	const auto gifButton = box->addRow(object_ptr<Ui::SettingsButton>(
+		box,
+		gifLabel->value(),
+		st::settingsButtonNoIcon));
+	gifButton->setClickedCallback([=] {
+		FileDialog::GetOpenPath(
+			box.get(),
+			u"GIF для аватарки"_q,
+			u"GIF (*.gif)"_q,
+			[=](FileDialog::OpenResult &&result) {
+				auto bytes = result.remoteContent;
+				if (bytes.isEmpty() && !result.paths.isEmpty()) {
+					auto file = QFile(result.paths.front());
+					if (file.open(QIODevice::ReadOnly)) {
+						bytes = file.read(800 * 1024 + 1);
+					}
+				}
+				if (bytes.size() > 800 * 1024) {
+					box->showToast(u"GIF больше 800 КБ — сожми его "
+						"(например, ezgif.com) и выбери снова."_q);
+					return;
+				}
+				const auto first = QImage::fromData(bytes, "GIF");
+				if (first.isNull()) {
+					box->showToast(u"Это не GIF."_q);
+					return;
+				}
+				state->style.avatarGif = bytes;
+				if (state->style.avatar.isEmpty()) {
+					state->style.avatar = PrepareAvatar(first);
+					state->avatarLabel = u"своя аватарка: первый кадр GIF"_q;
+				}
+				*gifLabel = gifText(bytes);
+			});
+	});
+	const auto clearMedia = box->addRow(object_ptr<Ui::SettingsButton>(
+		box,
+		rpl::single(u"Убрать обложку и GIF"_q),
+		st::settingsButtonNoIcon));
+	clearMedia->setClickedCallback([=] {
+		state->style.cover = QByteArray();
+		state->style.avatarGif = QByteArray();
+		*coverLabel = coverText({});
+		*gifLabel = gifText({});
 	});
 
 	const auto card = multi(

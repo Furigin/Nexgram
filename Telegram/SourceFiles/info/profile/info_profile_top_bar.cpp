@@ -123,6 +123,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ui/ayu_userpic.h"
+#include "nexgram/nexgram_profiles.h" // [Nexgram]
+
+#include <QtCore/QBuffer>
+#include <QtGui/QMovie>
 #include "ayu/utils/telegram_helpers.h"
 
 
@@ -834,6 +838,12 @@ void TopBar::updateCollectibleStatus() {
 	const auto colorProfile = effectiveColorProfile();
 	_hasGradientBg = (collectible != nullptr)
 		|| (colorProfile && colorProfile->bg.size() > 1);
+	// [Nexgram] Обложка из оформления рисуется вместо градиента.
+	_nexCover = Nexgram::ProfileCover(_peer);
+	if (!_nexCover.isNull()) {
+		_hasGradientBg = true;
+	}
+	nexRefreshAnimatedAvatar();
 	_solidBg = (colorProfile && colorProfile->bg.size() == 1)
 		? std::make_optional(colorProfile->bg.front())
 		: std::nullopt;
@@ -910,7 +920,9 @@ void TopBar::updateCollectibleStatus() {
 		_verifiedSt = nullptr;
 	}
 	update();
-	adjustColors(collectible
+	adjustColors(!_nexCover.isNull()
+		? std::optional<QColor>(QColor(20, 20, 20)) // текст светлым
+		: collectible
 		? std::optional<QColor>(collectible->edgeColor)
 		: (colorProfile && !colorProfile->bg.empty())
 		? std::optional<QColor>(colorProfile->bg.front())
@@ -2016,6 +2028,39 @@ void TopBar::hideBadgeTooltip() {
 	}
 }
 
+struct TopBar::NexAnimatedAvatar {
+	QByteArray bytes;
+	QBuffer buffer;
+	QMovie movie;
+	size_t key = 0;
+};
+
+void TopBar::nexRefreshAnimatedAvatar() {
+	const auto bytes = (_savedMessages || _topicIconView)
+		? QByteArray()
+		: Nexgram::ProfileAnimatedAvatar(_peer);
+	if (bytes.isEmpty()) {
+		_nexAnimated = nullptr;
+		return;
+	}
+	const auto key = qHash(bytes);
+	if (_nexAnimated && _nexAnimated->key == key) {
+		return;
+	}
+	_nexAnimated = std::make_unique<NexAnimatedAvatar>();
+	const auto raw = _nexAnimated.get();
+	raw->key = key;
+	raw->bytes = bytes;
+	raw->buffer.setBuffer(&raw->bytes);
+	raw->buffer.open(QIODevice::ReadOnly);
+	raw->movie.setDevice(&raw->buffer);
+	raw->movie.setCacheMode(QMovie::CacheAll);
+	QObject::connect(&raw->movie, &QMovie::frameChanged, this, [=] {
+		update();
+	});
+	raw->movie.start();
+}
+
 TopBar::~TopBar() {
 	base::take(_badgeTooltip);
 	base::take(_badgeOldTooltips);
@@ -3047,6 +3092,26 @@ void TopBar::paintUserpic(QPainter &p, const QRect &geometry) {
 		p.drawImage(geometry, _cachedUserpic);
 		return;
 	}
+	// [Nexgram] GIF-аватарка из оформления профиля.
+	if (_nexAnimated) {
+		const auto frame = _nexAnimated->movie.currentImage();
+		if (!frame.isNull()) {
+			const auto side = std::min(frame.width(), frame.height());
+			const auto source = QRect(
+				(frame.width() - side) / 2,
+				(frame.height() - side) / 2,
+				side,
+				side);
+			auto hq = PainterHighQualityEnabler(p);
+			auto path = QPainterPath();
+			path.addEllipse(geometry);
+			p.save();
+			p.setClipPath(path);
+			p.drawImage(geometry, frame, source);
+			p.restore();
+			return;
+		}
+	}
 	if (_videoUserpicPlayer && _videoUserpicPlayer->ready()) {
 		const auto size = st::infoProfileTopBarPhotoSize;
 		const auto paused = _gifPausedChecker();
@@ -3156,7 +3221,28 @@ void TopBar::paintEvent(QPaintEvent *e) {
 			? st::infoProfileTopBarPhotoBgShift
 			: st::infoProfileTopBarPhotoBgNoActionsShift);
 		const auto offset = QPoint(0, -shift);
-		if (collectible) {
+		if (!_nexCover.isNull()) {
+			// [Nexgram] Обложка: заполняем шапку с обрезкой по центру
+			// и чуть затемняем, чтобы читалось имя.
+			const auto ratio = style::DevicePixelRatio();
+			const auto size = QSize(width(), maximumHeight()) * ratio;
+			const auto scaled = _nexCover.scaled(
+				size,
+				Qt::KeepAspectRatioByExpanding,
+				Qt::SmoothTransformation);
+			auto image = scaled.copy(
+				(scaled.width() - size.width()) / 2,
+				(scaled.height() - size.height()) / 2,
+				size.width(),
+				size.height()).convertToFormat(
+					QImage::Format_ARGB32_Premultiplied);
+			{
+				auto q = QPainter(&image);
+				q.fillRect(image.rect(), QColor(0, 0, 0, 80));
+			}
+			image.setDevicePixelRatio(ratio);
+			_cachedGradient = std::move(image);
+		} else if (collectible) {
 			_cachedGradient = Ui::CreateTopBgGradient(
 				QSize(width(), maximumHeight()),
 				collectible->centerColor,

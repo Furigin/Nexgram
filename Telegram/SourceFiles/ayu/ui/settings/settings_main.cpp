@@ -6,6 +6,7 @@
 // Copyright @Radolyn, 2026
 #include "ayu/ui/settings/settings_main.h"
 #include "nexgram/nexgram_profile_ui.h" // [Nexgram]
+#include "nexgram/nexgram_settings.h" // [Nexgram]
 #include "main/main_session.h" // [Nexgram]
 #include "discord/discord_account_box.h" // [Nexgram]
 #include "ui/layers/generic_box.h" // [Nexgram]
@@ -111,46 +112,14 @@ void BuildCategories(SectionBuilder &builder) {
 		.targetSection = AyuGhost::Id(),
 		.icon = { &st::menuIconGroupReactions },
 	});
-	// [Nexgram] Аккаунт Discord: вход по QR / токену, выход.
-	if (const auto controller = builder.controller()) {
-		builder.addButton({
-			.id = u"nexgram/discord"_q,
-			.title = rpl::single(u"Discord"_q),
-			.icon = { &st::menuIconChatBubble },
-			.label = Discord::AccountLabel(),
-			.onClick = [=] {
-				controller->show(Box(Discord::AccountBox));
-			},
-		});
-		// [Nexgram] Своё оформление профиля и его синхронизация.
-		builder.addButton({
-			.id = u"nexgram/style"_q,
-			.title = rpl::single(u"Моё оформление (Nexgram)"_q),
-			.icon = { &st::menuIconPalette },
-			.onClick = [=] {
-				controller->show(Box(
-					Nexgram::StyleBox,
-					controller,
-					controller->session().user()));
-			},
-		});
-		builder.addButton({
-			.id = u"nexgram/sync"_q,
-			.title = rpl::single(u"Синхронизация оформления"_q),
-			.icon = { &st::menuIconShowAll },
-			.onClick = [=] {
-				controller->show(Box(Nexgram::SyncBox));
-			},
-		});
-		builder.addButton({
-			.id = u"nexgram/plugins"_q,
-			.title = rpl::single(u"Плагины (Nexgram)"_q),
-			.icon = { &st::menuIconSettings },
-			.onClick = [=] {
-				controller->show(Box(Nexgram::PluginsBox));
-			},
-		});
-	}
+	// [Nexgram] Всё своё — в отдельном разделе: Discord, оформление,
+	// синхронизация, плагины, обновления.
+	builder.addSectionButton({
+		.title = rpl::single(u"Nexgram"_q),
+		.targetSection = NexgramSettingsId(),
+		.icon = { &st::menuIconPalette },
+		.keywords = { u"discord"_q, u"оформление"_q, u"плагины"_q },
+	});
 	builder.addSectionButton({
 		.title = tr::ayu_CategoryFilters(),
 		.targetSection = AyuFilters::Id(),
