@@ -767,7 +767,9 @@ void InnerWidget::loaded(const MTPpayments_SavedStarGifts &result) {
 			if (j == end(catalog)) {
 				continue;
 			}
-			auto gift = Data::SavedStarGift{ .info = *j, .pinned = true };
+			// manageId пустой — так ниже узнаём подарки Nexgram. Не pinned:
+			// закреплёнными Telegram считает только уникальные подарки.
+			auto gift = Data::SavedStarGift{ .info = *j };
 			auto giftDescriptor = DescriptorForGift(_peer, gift);
 			_list->push_back({
 				.gift = std::move(gift),
@@ -1034,6 +1036,9 @@ auto InnerWidget::pinnedSavedGifts()
 	};
 	auto entries = std::vector<Entry>();
 	for (const auto &entry : *_list) {
+		if (!entry.gift.manageId) {
+			continue; // [Nexgram] подарок из оформления, не настоящий
+		}
 		if (entry.gift.pinned) {
 			Assert(entry.gift.info.unique != nullptr);
 			entries.push_back({
@@ -1247,8 +1252,8 @@ void InnerWidget::showMenuFor(not_null<GiftButton*> button, QPoint point) {
 		}
 		return -1;
 	}();
-	if (index < 0) {
-		return;
+	if (index < 0 || !(*_list)[index].gift.manageId) {
+		return; // [Nexgram] у подарков из оформления меню нет
 	}
 
 	auto entry = ::Settings::SavedStarGiftEntry(
@@ -1330,6 +1335,13 @@ void InnerWidget::showGift(int index) {
 				!selected,
 				GiftSelectionMode::Check);
 		}
+		return;
+	}
+	// [Nexgram] Подарок из оформления: на сервере его нет, окно Telegram
+	// с действиями (продать, скрыть, закрепить) с ним работать не может.
+	if (!(*_list)[index].gift.manageId) {
+		_window->showToast(u"Подарок из оформления Nexgram — его видишь "
+			"ты и пользователи Nexgram."_q);
 		return;
 	}
 	::Settings::ShowSavedStarGiftBox(
