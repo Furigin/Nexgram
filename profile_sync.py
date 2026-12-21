@@ -88,9 +88,27 @@ class ProfileSync:
             await self._publish(msg.get("style") or {})
         elif t == "nex_fetch":
             await self._fetch([str(i) for i in (msg.get("ids") or [])])
+        elif t == "nex_now_playing":
+            # Трек — на сервер (если подключён), но сообщение идёт дальше:
+            # его же обрабатывает Discord (статус «Слушает»).
+            asyncio.create_task(self._status((msg.get("text") or "").strip()[:120]))
+            return False
         else:
             return False
         return True
+
+    async def _status(self, text: str):
+        key = self.keys.load()
+        if not self.server or not key:
+            return
+        try:
+            async with aiohttp.ClientSession() as http:
+                async with http.put(self.server + "/status", data=json.dumps({"now_playing": text}),
+                                    headers={"Authorization": "Bearer " + key}) as r:
+                    if r.status != 200:
+                        log.warning("Синхронизация: статус -> HTTP %s", r.status)
+        except Exception as e:
+            log.warning("Синхронизация: статус не отправился: %s", e)
 
     async def _login(self):
         try:
@@ -140,7 +158,7 @@ class ProfileSync:
     async def _fetch(self, ids: list):
         if not self.server or not ids:
             return
-        styles = {}
+        styles, status = {}, {}
         try:
             async with aiohttp.ClientSession() as http:
                 for i in range(0, len(ids), FETCH_BATCH):
@@ -148,8 +166,10 @@ class ProfileSync:
                     async with http.get(self.server + "/profiles", params={"ids": chunk}) as r:
                         data = await r.json(content_type=None)
                     styles.update(data.get("styles") or {})
+                    status.update(data.get("status") or {})
         except Exception as e:
             log.warning("Синхронизация: загрузка оформлений не удалась: %s", e)
             return
         # Пустые тоже шлём: пользователь мог убрать оформление.
-        self.send({"type": "nex_styles", "styles": {i: styles.get(i, {}) for i in ids}})
+        self.send({"type": "nex_styles", "styles": {i: styles.get(i, {}) for i in ids},
+                   "status": {i: status.get(i, "") for i in ids}})

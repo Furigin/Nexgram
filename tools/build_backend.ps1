@@ -33,6 +33,7 @@ if ($LASTEXITCODE -ne 0) { throw "Не удалось установить PyIns
     --hidden-import discord_login `
     --hidden-import message_store `
     --hidden-import profile_sync `
+    --hidden-import plugins `
     --paths $root `
     (Join-Path $root "discord_backend.py")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller завершился с ошибкой" }

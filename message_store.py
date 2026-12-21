@@ -92,6 +92,20 @@ class MessageStore:
                 (n, before_id, limit)).fetchall()
         return [json.loads(r[0]) for r in reversed(rows)]
 
+    def after(self, n: int, after_id: int, limit: int) -> list:
+        """limit сообщений после after_id, от старых к новым."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT data FROM messages WHERE n = ? AND id > ? ORDER BY id ASC LIMIT ?",
+                (n, after_id, limit)).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
+    def newest_id(self, n: int) -> int:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT MAX(id) FROM messages WHERE n = ?", (n,)).fetchone()
+        return int(row[0] or 0)
+
     def search(self, query: str, limit: int = 50, n: int | None = None) -> list:
         """Поиск по тексту (без учёта регистра). [(n, msg)], от новых к старым."""
         pattern = "%" + query.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"

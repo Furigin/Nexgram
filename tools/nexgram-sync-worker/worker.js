@@ -16,7 +16,8 @@
 //   GET  /auth/check?nonce=...    -> { state: "waiting" } | { state: "ok", user_id, key }
 //   PUT  /profile   (Bearer key)  -> сохранить своё оформление (JSON, до 300 КБ)
 //   DELETE /profile (Bearer key)  -> удалить своё оформление
-//   GET  /profiles?ids=1,2,3      -> { styles: { "<id>": {...} } }  (до 100 id)
+//   PUT  /status    (Bearer key)  -> «сейчас играет» { now_playing } (15 минут)
+//   GET  /profiles?ids=1,2,3      -> { styles: {...}, status: {...} }  (до 100 id)
 //   POST /tg/<HMAC_SECRET>        -> вебхук Telegram (Start от пользователя)
 //   GET  /setup?secret=<HMAC_SECRET> -> один раз: привязать вебхук бота
 
@@ -101,15 +102,34 @@ export default {
       return json({ ok: true });
     }
 
+    if (path === "/status" && request.method === "PUT") {
+      // «Сейчас играет»: маленькая отдельная запись, живёт 15 минут.
+      const id = await checkKey(env, request);
+      if (!id) return json({ error: "unauthorized" }, 401);
+      const body = await request.json().catch(() => ({}));
+      const text = String(body.now_playing || "").slice(0, 120);
+      if (text) {
+        await env.NEXGRAM.put("status:" + id, text, { expirationTtl: 900 });
+      } else {
+        await env.NEXGRAM.delete("status:" + id);
+      }
+      return json({ ok: true });
+    }
+
     if (path === "/profiles" && request.method === "GET") {
       const ids = (url.searchParams.get("ids") || "")
         .split(",").filter((x) => /^\d{1,20}$/.test(x)).slice(0, MAX_IDS);
       const styles = {};
+      const status = {};
       await Promise.all(ids.map(async (id) => {
-        const text = await env.NEXGRAM.get("style:" + id);
+        const [text, playing] = await Promise.all([
+          env.NEXGRAM.get("style:" + id),
+          env.NEXGRAM.get("status:" + id),
+        ]);
         if (text) styles[id] = JSON.parse(text);
+        if (playing) status[id] = playing;
       }));
-      return json({ styles });
+      return json({ styles, status });
     }
 
     if (path === "/tg/" + env.HMAC_SECRET && request.method === "POST") {

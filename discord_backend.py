@@ -265,6 +265,19 @@ async def run_client(token: str, attach) -> None:
 
     numbers = ChannelNumbers(CHANNELS_FILE)
     store = MessageStore(DATA_DIR / "messages.db")
+
+    from plugins import Plugins
+
+    async def plugin_send(n: int, text: str):
+        ch = await channel_by_n(n)
+        if ch is not None and text:
+            sent = await ch.send(text)
+            full = await to_msg(sent)
+            store.save(n, full)
+            send({"type": "message", "n": n, "msg": full})
+
+    plugins = Plugins(DATA_DIR.parent / "nexgram" / "plugins", plugin_send)
+    plugins.load_all()
     client = discord.Client()
 
     # Отметки о прочтении (ack). Частые ack — самый заметный признак self-bot,
@@ -536,6 +549,7 @@ async def run_client(token: str, attach) -> None:
         full = await to_msg(message)
         store.save(n, full)
         send({"type": "message", "n": n, "chat": await chat_info(message.channel), "msg": full})
+        await plugins.on_discord_message(n, full)
 
     async def flush_reads():
         """Отправляет накопленные отметки о прочтении — медленно и по одной."""
@@ -650,7 +664,34 @@ async def run_client(token: str, attach) -> None:
                     store.save_many(n, result)
                     return result
 
-                if msg.get("before_id"):
+                def to_sf(local: int) -> int:
+                    return known_ids.get(local) or (((local >> 12) << 22) | (local & 0xFFF))
+
+                extra = {}
+                if msg.get("around_id"):
+                    # Переход к сообщению: половина до, половина после.
+                    target = int(msg["around_id"])
+                    half = limit // 2
+                    older = store.before(n, target + 1, half + 1)
+                    newer = store.after(n, target, half)
+                    if not older or older[-1]["id"] != target:
+                        fetched = await fetch(limit=limit, around=discord.Object(id=to_sf(target)))
+                        older = [m for m in fetched if m["id"] <= target]
+                        newer = [m for m in fetched if m["id"] > target]
+                    result = older + newer
+                    extra = {"around_id": target,
+                             "at_top": len(older) <= half,
+                             "at_bottom": bool(result) and result[-1]["id"] >= store.newest_id(n)}
+                elif msg.get("after_id"):
+                    # Прокрутка вниз после перехода: сначала база, потом Discord.
+                    after = int(msg["after_id"])
+                    result = store.after(n, after, limit)
+                    if len(result) < limit:
+                        sf = int(result[-1]["discord_id"]) if result else to_sf(after)
+                        newer = await fetch(limit=limit - len(result), after=discord.Object(id=sf))
+                        result = result + [m for m in newer if not result or m["id"] > result[-1]["id"]]
+                    extra = {"after_id": after, "at_bottom": len(result) < limit}
+                elif msg.get("before_id"):
                     # Прокрутка вверх: сначала база, Discord — если там кончилось.
                     result = store.before(n, msg["before_id"], limit)
                     if len(result) < limit:
@@ -676,7 +717,7 @@ async def run_client(token: str, attach) -> None:
                             else await fetch(limit=limit)
                 for m in result:
                     known_ids[m["id"]] = int(m["discord_id"])
-                send({"type": "history", "n": n, "messages": result})
+                send({"type": "history", "n": n, "messages": result, **extra})
 
             elif t == "profile":
                 # Профиль собеседника — когда его открывают в AyuGram, с кэшем
@@ -708,8 +749,26 @@ async def run_client(token: str, attach) -> None:
                 query = (msg.get("query") or "").strip()
                 found = store.search(query, limit=int(msg.get("limit", 50)),
                                      n=msg.get("n")) if len(query) >= 2 else []
+                results = []
+                for fn, fm in found:
+                    cid = numbers.channel(fn)
+                    ch = client.get_channel(int(cid)) if cid else None
+                    results.append({"n": fn, "msg": fm,
+                                    "chat": ({"name": channel_name(ch),
+                                              "is_group": isinstance(ch, discord.GroupChannel)}
+                                             if ch is not None else None)})
                 send({"type": "search_results", "query": query,
-                      "results": [{"n": fn, "msg": fm} for fn, fm in found]})
+                      "n": msg.get("n"), "results": results})
+
+            elif t == "send" and not msg.get("files") and not msg.get("_checked"):
+                # Команда плагина («.ping») — в Discord не уходит, отвечает плагин.
+                reply = await plugins.handle_command(msg["n"], (msg.get("text") or "").strip())
+                if reply is not None:
+                    send({"type": "sent", "nonce": msg.get("nonce"), "error": "plugin_command"})
+                    if reply:
+                        await plugin_send(msg["n"], reply)
+                    return
+                await handle({**msg, "files": [], "_checked": True})
 
             elif t == "send":
                 ch = await channel_by_n(msg["n"])
@@ -767,6 +826,21 @@ async def run_client(token: str, attach) -> None:
                 for emoji in current - wanted:
                     await target.remove_reaction(emoji, client.user)
                     await asyncio.sleep(REACTION_GAP)
+
+            elif t == "nex_plugins":
+                if msg.get("reload"):
+                    plugins.load_all()
+                send({"type": "nex_plugins", "folder": str(plugins.folder),
+                      "plugins": plugins.report})
+
+            elif t == "nex_now_playing":
+                text = (msg.get("text") or "").strip()[:120]
+                activity = None
+                if text:
+                    artist, _, title = text.partition(" — ")
+                    activity = discord.Activity(type=discord.ActivityType.listening,
+                                                name=title or text, state=artist if title else None)
+                await client.change_presence(activity=activity)
 
             elif t == "typing":
                 # Не чаще раза в TYPING_GAP секунд на канал: индикатор в Discord
