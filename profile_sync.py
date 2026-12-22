@@ -27,12 +27,26 @@ POLL_INTERVAL = 2      # секунд между проверками, нажа�
 POLL_TIMEOUT = 600     # столько ждём нажатия Start
 FETCH_BATCH = 100      # сервер отдаёт до 100 оформлений за запрос
 
+# Общий сервер Nexgram: подставляется в окно подключения. Пока пользователь сам
+# не нажал «Подключить», туда ничего не отправляется.
+DEFAULT_SERVER = "https://nexgram-sync.ruslanyik8.workers.dev"
+
+# Ответы сервера на попытку входа -> что показать.
+LOGIN_ERRORS = {
+    "no_bot": "на сервере ещё не задан токен бота",
+    "bad_bot_token": "у сервера неверный токен бота",
+    "webhook_failed": "сервер не смог привязать бота",
+}
+
 
 class ProfileSync:
     def __init__(self, data_dir: Path, send):
         self.send = send
         self.config_path = data_dir / "sync.json"
         self.keys = TokenStore(data_dir / "sync_key.bin")
+        # Своё оформление хранит сам Nexgram, рядом с нашей папкой данных.
+        self.profiles_path = data_dir.parent / "nexgram" / "profiles.json"
+        self.last_track = ("", "")
         self.config = {}
         if self.config_path.exists():
             try:
@@ -49,13 +63,14 @@ class ProfileSync:
         self.config_path.write_text(json.dumps(self.config), encoding="utf-8")
 
     def _state(self, state: str, **extra):
-        self.send({"type": "nex_sync_state", "state": state, "server": self.server,
+        self.send({"type": "nex_sync_state", "state": state,
+                   "server": self.server or DEFAULT_SERVER,
                    "user_id": self.config.get("user_id", ""), **extra})
 
     def status(self):
-        if not self.server:
+        if not (self.server or DEFAULT_SERVER):
             self._state("no_server")
-        elif self.keys.load():
+        elif self.server and self.keys.load():
             self._state("logged_in")
         else:
             self._state("logged_out")
@@ -66,7 +81,7 @@ class ProfileSync:
         if t == "nex_sync_status":
             self.status()
         elif t == "nex_sync_login":
-            server = (msg.get("server") or "").strip().rstrip("/")
+            server = (msg.get("server") or self.server or DEFAULT_SERVER).strip().rstrip("/")
             if server and not server.startswith("https://"):
                 self._state("error", error="адрес должен начинаться с https://")
                 return True
@@ -91,8 +106,9 @@ class ProfileSync:
         elif t == "nex_now_playing":
             # Трек — на сервер (если подключён), но сообщение идёт дальше:
             # его же обрабатывает Discord (статус «Слушает»).
-            asyncio.create_task(self._status((msg.get("text") or "").strip()[:120],
-                                             str(msg.get("cover") or "")[:22000]))
+            self.last_track = ((msg.get("text") or "").strip()[:120],
+                               str(msg.get("cover") or "")[:22000])
+            asyncio.create_task(self._status(*self.last_track))
             return False
         else:
             return False
@@ -116,6 +132,9 @@ class ProfileSync:
             async with aiohttp.ClientSession() as http:
                 async with http.post(self.server + "/auth/start") as r:
                     data = await r.json(content_type=None)
+                if data.get("error"):
+                    self._state("error", error=LOGIN_ERRORS.get(data["error"], data["error"]))
+                    return
                 nonce, url = data["nonce"], data["url"]
                 self.send({"type": "nex_sync_link", "url": url})
                 self._state("waiting")
@@ -130,6 +149,7 @@ class ProfileSync:
                         self.config["user_id"] = data["user_id"]
                         self._save_config()
                         self._state("logged_in")
+                        await self._publish_current()
                         return
                     if data.get("error"):
                         self._state("error", error="код устарел, нажми «Подключить» ещё раз")
@@ -140,6 +160,17 @@ class ProfileSync:
         except Exception as e:
             log.warning("Синхронизация: вход не удался: %s", e)
             self._state("error", error="сервер недоступен")
+
+    async def _publish_current(self):
+        """Сразу после входа: оформление могли настроить ещё до подключения."""
+        try:
+            own = json.loads(self.profiles_path.read_text(encoding="utf-8")).get("own") or {}
+        except (OSError, ValueError):
+            own = {}
+        if own and own != {"v": 1}:
+            await self._publish(own)
+        if self.last_track[0]:
+            await self._status(*self.last_track)
 
     async def _publish(self, style: dict):
         key = self.keys.load()
@@ -162,10 +193,18 @@ class ProfileSync:
         styles, status, covers = {}, {}, {}
         try:
             async with aiohttp.ClientSession() as http:
-                for i in range(0, len(ids), FETCH_BATCH):
-                    chunk = ",".join(ids[i:i + FETCH_BATCH])
-                    async with http.get(self.server + "/profiles", params={"ids": chunk}) as r:
+                queue = list(ids)
+                while queue:
+                    chunk, queue = queue[:FETCH_BATCH], queue[FETCH_BATCH:]
+                    async with http.get(self.server + "/profiles",
+                                        params={"ids": ",".join(chunk)}) as r:
+                        # Ошибка сервера — не «оформлений нет»: иначе сотрём то, что уже видно.
+                        r.raise_for_status()
                         data = await r.json(content_type=None)
+                    # Не влезшие в ответ — ещё раз (защита от зацикливания: их должно стать меньше).
+                    left = [i for i in data.get("next") or [] if i in chunk]
+                    if len(left) < len(chunk):
+                        queue += left
                     styles.update(data.get("styles") or {})
                     status.update(data.get("status") or {})
                     covers.update(data.get("covers") or {})

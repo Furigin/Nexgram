@@ -1,12 +1,11 @@
 name = "nexgram-sync"
 main = "worker.js"
 compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
 
-[vars]
-# Имя твоего бота без @ (бот создаётся у @BotFather)
-BOT_USERNAME = "ВПИШИ_ИМЯ_БОТА"
-
-[[kv_namespaces]]
-binding = "NEXGRAM"
-# ID из команды: npx wrangler kv namespace create NEXGRAM
-id = "ВПИШИ_ID_KV"
+[[d1_databases]]
+binding = "DB"
+database_name = "nexgram"
+# ID базы — не секрет: без входа в аккаунт Cloudflare он ничего не даёт.
+database_id = "b29fd081-4da7-4af0-a4fa-99cd7ce26626"

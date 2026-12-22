@@ -7,3 +7,6 @@ data/
 # Окружение Python
 .venv/
 __pycache__/
+
+# Локальное состояние wrangler
+.wrangler/
