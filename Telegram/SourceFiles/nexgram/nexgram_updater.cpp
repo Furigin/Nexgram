@@ -2,6 +2,7 @@
 #include "nexgram/nexgram_updater.h"
 
 #include "discord/nexgram_brand.h"
+#include "nexgram/nexgram_options.h"
 #include "base/call_delayed.h"
 #include "base/unixtime.h"
 #include "core/application.h"
@@ -40,27 +41,6 @@ struct Release {
 	QString sha256;    // из описания, если указан
 	qint64 size = 0;
 };
-
-[[nodiscard]] QString SettingsPath() {
-	return cWorkingDir() + u"tdata/nexgram/settings.json"_q;
-}
-
-[[nodiscard]] QJsonObject ReadSettings() {
-	auto file = QFile(SettingsPath());
-	return file.open(QIODevice::ReadOnly)
-		? QJsonDocument::fromJson(file.readAll()).object()
-		: QJsonObject();
-}
-
-void WriteSetting(const QString &key, const QJsonValue &value) {
-	auto json = ReadSettings();
-	json.insert(key, value);
-	QDir().mkpath(cWorkingDir() + u"tdata/nexgram"_q);
-	auto file = QFile(SettingsPath());
-	if (file.open(QIODevice::WriteOnly)) {
-		file.write(QJsonDocument(json).toJson());
-	}
-}
 
 [[nodiscard]] QNetworkAccessManager *Network() {
 	static const auto result = new QNetworkAccessManager();
@@ -258,7 +238,7 @@ void CheckForUpdates(
 	if (status) {
 		status(u"Проверяю…"_q);
 	}
-	WriteSetting(u"last_check"_q, double(base::unixtime::now()));
+	SetOption(u"last_check"_q, double(base::unixtime::now()));
 	const auto url = QUrl(u"https://api.github.com/repos/"_q
 		+ Repository()
 		+ u"/releases/latest"_q);
@@ -289,11 +269,11 @@ void CheckForUpdates(
 }
 
 bool AutoUpdateEnabled() {
-	return ReadSettings().value(u"auto_update"_q).toBool(true);
+	return Option(u"auto_update"_q).toBool(true);
 }
 
 void SetAutoUpdateEnabled(bool enabled) {
-	WriteSetting(u"auto_update"_q, enabled);
+	SetOption(u"auto_update"_q, enabled);
 }
 
 void ScheduleAutoCheck() {
@@ -303,7 +283,7 @@ void ScheduleAutoCheck() {
 	}
 	scheduled = true;
 	const auto last = TimeId(
-		ReadSettings().value(u"last_check"_q).toDouble());
+		Option(u"last_check"_q).toDouble());
 	if (last && base::unixtime::now() - last < kAutoCheckEvery) {
 		return;
 	}

@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "settings/sections/settings_information.h"
+#include "nexgram/nexgram_profiles.h" // [Nexgram]
 
 #include "api/api_peer_photo.h"
 #include "api/api_user_names.h"
@@ -716,7 +717,9 @@ void SetupBio(
 		return result;
 	};
 	const auto style = Ui::AttachAsChild(container, bioStyle());
-	const auto current = Ui::AttachAsChild(container, self->about());
+	const auto current = Ui::AttachAsChild(
+		container,
+		Nexgram::RealData(self).about); // [Nexgram]
 	const auto changed = Ui::CreateChild<rpl::event_stream<bool>>(
 		container.get());
 	const auto bio = container->add(
@@ -772,7 +775,8 @@ void SetupBio(
 
 	Info::Profile::AboutValue(
 		self
-	) | rpl::on_next([=](const TextWithEntities &text) {
+	) | rpl::on_next([=](TextWithEntities text) {
+		text = { Nexgram::RealData(self).about }; // [Nexgram]
 		const auto wasChanged = (*current != bio->getLastText());
 		*current = text.text;
 		if (wasChanged) {

@@ -21,6 +21,7 @@
 #include "main/main_session.h"
 #include "settings.h"
 #include "ui/basic_click_handlers.h"
+#include "ui/boxes/confirm_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
@@ -37,6 +38,7 @@
 #include "styles/style_menu_icons.h"
 
 #include <QtCore/QBuffer>
+#include <QtCore/QDateTime>
 #include <QtCore/QFile>
 #include <QtCore/QDir>
 #include <QtCore/QJsonArray>
@@ -215,18 +217,96 @@ private:
 
 };
 
-// Готовые стили: плитки по три в ряд, рисунок — как будет в профиле.
-class PresetPicker final : public Ui::RpWidget {
-public:
-	explicit PresetPicker(QWidget *parent) : RpWidget(parent) {
-		setCursor(style::cur_pointer);
-		for (const auto &preset : Presets()) {
-			_covers.push_back(RenderPreset(preset, QSize(320, 160)));
+// «Мои стили» — файлы .nexstyle в tdata/nexgram/styles.
+[[nodiscard]] QString StylesFolder() {
+	return cWorkingDir() + u"tdata/nexgram/styles/"_q;
+}
+
+struct SavedStyle {
+	QString path;
+	QString title;
+	ProfileStyle style;
+};
+
+[[nodiscard]] std::vector<SavedStyle> SavedStyles() {
+	auto result = std::vector<SavedStyle>();
+	const auto files = QDir(StylesFolder()).entryInfoList(
+		{ u"*.nexstyle"_q },
+		QDir::Files,
+		QDir::Time | QDir::Reversed);
+	for (const auto &info : files) {
+		auto file = QFile(info.absoluteFilePath());
+		if (file.open(QIODevice::ReadOnly) && result.size() < 30) {
+			const auto json = QJsonDocument::fromJson(file.readAll()).object();
+			result.push_back({
+				.path = info.absoluteFilePath(),
+				.title = json.value(u"title"_q).toString(
+					info.completeBaseName()),
+				.style = ProfileStyle::FromJson(json),
+			});
 		}
 	}
+	return result;
+}
 
+void SaveStyle(const QString &title, const ProfileStyle &style) {
+	auto json = style.toJson();
+	json.insert(u"title"_q, title.left(30));
+	QDir().mkpath(StylesFolder());
+	auto file = QFile(StylesFolder()
+		+ QString::number(QDateTime::currentMSecsSinceEpoch())
+		+ u".nexstyle"_q);
+	if (file.open(QIODevice::WriteOnly)) {
+		file.write(QJsonDocument(json).toJson());
+	}
+}
+
+// Чужой стиль: берём вид, но имя, аватарку и «О себе» оставляем свои.
+[[nodiscard]] ProfileStyle KeepIdentity(
+		ProfileStyle look,
+		const ProfileStyle &mine) {
+	look.name = mine.name;
+	look.about = mine.about;
+	look.avatar = mine.avatar;
+	look.avatarGif = mine.avatarGif;
+	return look;
+}
+
+[[nodiscard]] QImage StyleThumbnail(const ProfileStyle &style) {
+	const auto cover = QImage::fromData(style.cover);
+	return cover.isNull()
+		? RenderPreset(Presets().front(), QSize(320, 160))
+		: cover.scaled(
+			QSize(480, 180),
+			Qt::KeepAspectRatio,
+			Qt::SmoothTransformation);
+}
+
+// Плитки стилей по три в ряд. У своих в углу крестик — удалить.
+class StylePicker final : public Ui::RpWidget {
+public:
+	struct Item {
+		QString title;
+		QImage image;
+		bool removable = false;
+	};
+
+	StylePicker(QWidget *parent, std::vector<Item> items)
+	: RpWidget(parent)
+	, _items(std::move(items)) {
+		setCursor(style::cur_pointer);
+	}
+
+	void setItems(std::vector<Item> items) {
+		_items = std::move(items);
+		resizeToWidth(width());
+		update();
+	}
 	[[nodiscard]] rpl::producer<int> chosen() const {
 		return _chosen.events();
+	}
+	[[nodiscard]] rpl::producer<int> removed() const {
+		return _removed.events();
 	}
 
 private:
@@ -236,43 +316,109 @@ private:
 		const auto h = style::ConvertScale(58);
 		return QRect((i % 3) * (w + skip), (i / 3) * (h + skip), w, h);
 	}
+	[[nodiscard]] QRect cross(int i) const {
+		const auto size = style::ConvertScale(20);
+		const auto rect = tile(i);
+		return QRect(rect.x() + rect.width() - size, rect.y(), size, size);
+	}
 	int resizeGetHeight(int newWidth) override {
-		const auto rows = (int(_covers.size()) + 2) / 3;
-		return rows * style::ConvertScale(66) - style::ConvertScale(8);
+		const auto rows = (int(_items.size()) + 2) / 3;
+		return rows
+			? (rows * style::ConvertScale(66) - style::ConvertScale(8))
+			: 0;
 	}
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
 		auto hq = PainterHighQualityEnabler(p);
-		for (auto i = 0; i != int(_covers.size()); ++i) {
+		for (auto i = 0; i != int(_items.size()); ++i) {
+			const auto &item = _items[i];
 			const auto rect = tile(i);
 			auto path = QPainterPath();
 			path.addRoundedRect(rect, st::boxRadius, st::boxRadius);
 			p.save();
 			p.setClipPath(path);
-			const auto size = _covers[i].size().scaled(
+			const auto size = item.image.size().scaled(
 				rect.size(),
 				Qt::KeepAspectRatioByExpanding);
-			p.drawImage(QRect(rect.topLeft(), size), _covers[i]);
+			p.drawImage(QRect(rect.topLeft(), size), item.image);
 			p.fillRect(rect, QColor(0, 0, 0, 60));
 			p.setPen(Qt::white);
 			p.setFont(st::semiboldFont);
-			p.drawText(rect, Qt::AlignCenter, Presets()[i].title);
+			p.drawText(
+				rect,
+				Qt::AlignCenter,
+				st::semiboldFont->elided(
+					item.title,
+					rect.width() - style::ConvertScale(16)));
+			if (item.removable) {
+				const auto place = QRectF(cross(i)).marginsRemoved(
+					QMarginsF(6, 6, 6, 6));
+				p.setPen(QPen(Qt::white, style::ConvertScale(2)));
+				p.drawLine(place.topLeft(), place.bottomRight());
+				p.drawLine(place.topRight(), place.bottomLeft());
+			}
 			p.restore();
 		}
 	}
 	void mousePressEvent(QMouseEvent *e) override {
-		for (auto i = 0; i != int(_covers.size()); ++i) {
-			if (tile(i).contains(e->pos())) {
+		for (auto i = 0; i != int(_items.size()); ++i) {
+			if (_items[i].removable && cross(i).contains(e->pos())) {
+				_removed.fire_copy(i);
+				return;
+			} else if (tile(i).contains(e->pos())) {
 				_chosen.fire_copy(i);
 				return;
 			}
 		}
 	}
 
-	std::vector<QImage> _covers;
+	std::vector<Item> _items;
 	rpl::event_stream<int> _chosen;
+	rpl::event_stream<int> _removed;
 
 };
+
+[[nodiscard]] std::vector<StylePicker::Item> PresetItems() {
+	auto result = std::vector<StylePicker::Item>();
+	for (const auto &preset : Presets()) {
+		result.push_back({
+			preset.title,
+			RenderPreset(preset, QSize(320, 160)),
+		});
+	}
+	return result;
+}
+
+[[nodiscard]] std::vector<StylePicker::Item> SavedItems() {
+	auto result = std::vector<StylePicker::Item>();
+	for (const auto &saved : SavedStyles()) {
+		result.push_back({ saved.title, StyleThumbnail(saved.style), true });
+	}
+	return result;
+}
+
+void StyleTitleBox(not_null<Ui::GenericBox*> box, Fn<void(QString)> done) {
+	box->setTitle(rpl::single(u"Название стиля"_q));
+	const auto field = box->addRow(object_ptr<Ui::InputField>(
+		box,
+		st::defaultInputField,
+		rpl::single(u"Например, Зима"_q),
+		QString()));
+	field->setMaxLength(30);
+	box->setFocusCallback([=] { field->setFocusFast(); });
+	const auto submit = [=] {
+		const auto title = field->getLastText().trimmed();
+		if (title.isEmpty()) {
+			field->showError();
+			return;
+		}
+		done(title);
+		box->closeBox();
+	};
+	field->submits() | rpl::on_next(submit, field->lifetime());
+	box->addButton(rpl::single(u"Сохранить"_q), submit);
+	box->addButton(rpl::single(u"Отмена"_q), [=] { box->closeBox(); });
+}
 
 // Окно выбора подарков для витрины (до 30, только отображение).
 void GiftsBox(
@@ -698,7 +844,20 @@ void StyleBox(
 
 	// --- Готовые стили ------------------------------------------------------
 	title(u"Готовые стили"_q);
-	const auto presets = box->addRow(object_ptr<PresetPicker>(box));
+	const auto presets = box->addRow(
+		object_ptr<StylePicker>(box, PresetItems()));
+	auto randomClicks = box->lifetime().make_state<rpl::event_stream<>>();
+	button(u"Случайный стиль"_q, rpl::single(QString()), [=] {
+		randomClicks->fire({});
+	});
+
+	title(u"Мои стили"_q);
+	const auto saved = box->addRow(
+		object_ptr<StylePicker>(box, SavedItems()));
+	auto saveClicks = box->lifetime().make_state<rpl::event_stream<>>();
+	button(u"Сохранить текущий в «Мои стили»"_q, rpl::single(QString()), [=] {
+		saveClicks->fire({});
+	});
 
 	// --- Имя -----------------------------------------------------------------
 	title(u"Имя и о себе"_q);
@@ -916,13 +1075,49 @@ void StyleBox(
 		color->changes(),
 		profileColor->changes()
 	) | rpl::on_next([=] { state->refresh(); }, box->lifetime());
-	presets->chosen() | rpl::on_next([=](int index) {
-		const auto &preset = Presets()[index];
+	const auto applyPreset = [=](const Preset &preset) {
 		auto style = collect();
 		style.cover = PrepareCover(RenderPreset(preset, QSize(1280, 480)));
 		style.suffix = preset.suffix;
 		style.color = preset.nameColor;
 		fill(std::move(style));
+	};
+	presets->chosen() | rpl::on_next([=](int index) {
+		applyPreset(Presets()[index]);
+	}, box->lifetime());
+	randomClicks->events() | rpl::on_next([=] {
+		applyPreset(RandomPreset());
+	}, box->lifetime());
+	saveClicks->events() | rpl::on_next([=] {
+		box->uiShow()->showBox(Box(
+			StyleTitleBox,
+			crl::guard(box, [=](QString title) {
+				SaveStyle(title, collect());
+				saved->setItems(SavedItems());
+			})));
+	}, box->lifetime());
+	saved->chosen() | rpl::on_next([=](int index) {
+		const auto list = SavedStyles();
+		if (index < int(list.size())) {
+			fill(list[index].style);
+		}
+	}, box->lifetime());
+	saved->removed() | rpl::on_next([=](int index) {
+		const auto list = SavedStyles();
+		if (index >= int(list.size())) {
+			return;
+		}
+		const auto path = list[index].path;
+		box->uiShow()->showBox(Ui::MakeConfirmBox({
+			.text = u"Удалить стиль «%1»?"_q.arg(list[index].title),
+			.confirmed = crl::guard(box, [=](Fn<void()> close) {
+				QFile::remove(path);
+				saved->setItems(SavedItems());
+				close();
+			}),
+			.confirmText = u"Удалить"_q,
+			.cancelText = u"Отмена"_q,
+		}));
 	}, box->lifetime());
 
 	const auto apply = [=](ProfileStyle style) {
@@ -943,6 +1138,56 @@ void StyleBox(
 	box->addLeftButton(rpl::single(u"Очистить всё"_q), [=] {
 		fill(ProfileStyle());
 	});
+}
+
+bool OpenStyleFile(
+		not_null<Window::SessionController*> controller,
+		const QString &path) {
+	const auto user = controller->session().user();
+	const auto profiles = Profiles::Find(&controller->session());
+	auto file = QFile(path);
+	if (!profiles || !file.open(QIODevice::ReadOnly)) {
+		return false;
+	}
+	const auto json = QJsonDocument::fromJson(
+		file.read(4 * 1024 * 1024)).object();
+	if (json.isEmpty()) {
+		return false;
+	}
+	const auto title = json.value(u"title"_q).toString(u"Стиль"_q).left(30);
+	const auto style = KeepIdentity(
+		ProfileStyle::FromJson(json),
+		profiles->own());
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Стиль «%1»"_q.arg(title)));
+		box->setWidth(st::boxWideWidth);
+		const auto card = box->lifetime().make_state<Card>(
+			MakeCard(user, style));
+		const auto preview = box->addRow(object_ptr<Ui::RpWidget>(box));
+		preview->resize(st::boxWideWidth, style::ConvertScale(132));
+		preview->paintRequest() | rpl::on_next([=] {
+			auto p = QPainter(preview);
+			PaintCard(p, preview->rect(), *card);
+		}, preview->lifetime());
+		box->addSkip(style::ConvertScale(12));
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			rpl::single(u"Так будет выглядеть твой профиль. Имя, аватарка и "
+				"«О себе» останутся твои."_q),
+			st::boxLabel));
+		box->addButton(rpl::single(u"Поставить"_q), [=] {
+			profiles->setOwn(style);
+			box->closeBox();
+			controller->showToast(u"Готово, стиль поставлен."_q);
+		});
+		box->addButton(rpl::single(u"Отмена"_q), [=] { box->closeBox(); });
+		box->addLeftButton(rpl::single(u"В мои"_q), [=] {
+			SaveStyle(title, style);
+			controller->showToast(u"Стиль в «Моих стилях»."_q);
+			box->closeBox();
+		});
+	}));
+	return true;
 }
 
 rpl::producer<bool> SyncConnectedValue() {

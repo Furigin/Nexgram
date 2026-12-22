@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/peers/edit_peer_info_box.h"
+#include "nexgram/nexgram_profiles.h" // [Nexgram]
 
 #include "api/api_communities.h"
 #include "api/api_credits.h"
@@ -104,6 +105,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtSvg/QSvgRenderer>
 
 namespace {
+
+// [Nexgram] Описание для правки — настоящее, а не из оформления.
+[[nodiscard]] QString NexAbout(not_null<PeerData*> peer) {
+	const auto user = peer->asUser();
+	return user ? Nexgram::RealData(user).about : peer->about();
+}
 
 constexpr auto kBotManagerUsername = "BotFather"_cs;
 constexpr auto kWelcomePreviewLength = 8;
@@ -859,7 +866,7 @@ object_ptr<Ui::RpWidget> Controller::createDescriptionEdit() {
 			st::editPeerDescription,
 			Ui::InputField::Mode::MultiLine,
 			tr::lng_create_group_description(),
-			_peer->about()),
+			NexAbout(_peer)),
 		st::editPeerDescriptionMargins);
 	result->entity()->setMaxLength(Ui::EditPeer::kMaxChannelDescription);
 	result->entity()->setInstantReplaces(Ui::InstantReplaces::Default());
@@ -885,7 +892,7 @@ object_ptr<Ui::RpWidget> Controller::createDescriptionEdit() {
 			_peer->session().changes().peerFlagsValue(
 				_peer,
 				Data::PeerUpdate::Flag::About
-			) | rpl::map([=] { return _peer->about(); }));
+			) | rpl::map([=] { return NexAbout(_peer); }));
 	}
 	return result;
 }
@@ -2715,7 +2722,7 @@ void Controller::saveTitle() {
 
 void Controller::saveDescription() {
 	if (!_savingData.description
-		|| *_savingData.description == _peer->about()) {
+		|| *_savingData.description == NexAbout(_peer)) {
 		return continueSave();
 	}
 	const auto successCallback = [=] {

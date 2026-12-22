@@ -40,6 +40,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ui/boxes/plugin_info_box.h"
+#include "nexgram/nexgram_chat_themes.h"
+#include "nexgram/nexgram_profile_ui.h"
 #include <QtCore/QFile>
 
 
@@ -330,6 +332,22 @@ void ResolveDocument(
 		document->saveFromDataSilent();
 		if (openPluginInfo()) {
 			return;
+		}
+		// [Nexgram] Стиль профиля или фон чата, присланный файлом.
+		if (controller) {
+			const auto name = document->filename().toLower();
+			const auto file = document->filepath(true);
+			if (!file.isEmpty()
+				&& ((name.endsWith(u".nexstyle"_q)
+					&& Nexgram::OpenStyleFile(controller, file))
+					|| (name.endsWith(u".nexchat"_q)
+						&& item
+						&& Nexgram::OpenChatLookFile(
+							controller,
+							item->history()->peer,
+							file)))) {
+				return;
+			}
 		}
 		const auto image = CheckImageOpenInApp(
 			document,

@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/peers/edit_peer_color_box.h"
+#include "nexgram/nexgram_profiles.h" // [Nexgram]
 
 #include "api/api_peer_colors.h"
 #include "api/api_peer_photo.h"
@@ -79,6 +80,20 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_widgets.h"
 
 namespace {
+
+// [Nexgram] Окно меняет цвета на сервере, поэтому исходные значения берём
+// настоящие, а не из локального оформления.
+[[nodiscard]] Nexgram::RealUser NexReal(not_null<PeerData*> peer) {
+	if (const auto user = peer->asUser()) {
+		return Nexgram::RealData(user);
+	}
+	return {
+		.color = peer->colorIndex(),
+		.backgroundEmoji = peer->backgroundEmojiId(),
+		.profileColor = peer->colorProfileIndex(),
+		.profileBackgroundEmoji = peer->profileBackgroundEmojiId(),
+	};
+}
 
 using namespace Settings;
 
@@ -501,11 +516,11 @@ void Set(
 		SetValues values,
 		bool showToast = true) {
 	const auto wasIndex = values.forProfile
-		? peer->colorProfileIndex().value_or(kUnsetColorIndex)
-		: peer->colorIndex();
+		? NexReal(peer).profileColor.value_or(kUnsetColorIndex)
+		: NexReal(peer).color;
 	const auto wasEmojiId = values.forProfile
-		? peer->profileBackgroundEmojiId()
-		: peer->backgroundEmojiId();
+		? NexReal(peer).profileBackgroundEmoji
+		: NexReal(peer).backgroundEmoji;
 	const auto &wasColorCollectible = peer->colorCollectible();
 
 	const auto setLocal = [=](
@@ -643,11 +658,11 @@ void Apply(
 		Fn<void()> cancel,
 		bool showToast = true) {
 	const auto currentColorIndex = values.forProfile
-		? peer->colorProfileIndex().value_or(kUnsetColorIndex)
-		: peer->colorIndex();
+		? NexReal(peer).profileColor.value_or(kUnsetColorIndex)
+		: NexReal(peer).color;
 	const auto currentEmojiId = values.forProfile
-		? peer->profileBackgroundEmojiId()
-		: peer->backgroundEmojiId();
+		? NexReal(peer).profileBackgroundEmoji
+		: NexReal(peer).backgroundEmoji;
 
 	const auto colorMatch = (currentColorIndex == values.colorIndex);
 	const auto emojiMatch = (currentEmojiId == values.backgroundEmojiId);
@@ -1741,15 +1756,15 @@ void EditPeerColorSection(
 	const auto state = button->lifetime().make_state<State>();
 	state->index = peer->colorCollectible()
 		? kUnsetColorIndex
-		: peer->colorIndex();
-	state->emojiId = peer->backgroundEmojiId();
+		: NexReal(peer).color;
+	state->emojiId = NexReal(peer).backgroundEmoji;
 	state->statusId = peer->emojiStatusId();
 	state->collectible = peer->colorCollectible()
 		? *peer->colorCollectible()
 		: std::optional<Ui::ColorCollectible>();
-	state->profileIndex = peer->colorProfileIndex().value_or(
+	state->profileIndex = NexReal(peer).profileColor.value_or(
 		kUnsetColorIndex);
-	state->profileEmojiId = peer->profileBackgroundEmojiId();
+	state->profileEmojiId = NexReal(peer).profileBackgroundEmoji;
 
 	const auto appendProfileSettings = [=](
 			not_null<Ui::VerticalLayout*> container,
@@ -2166,7 +2181,7 @@ void EditPeerProfileColorSection(
 		Ui::ColorSelector *selector = nullptr;
 	};
 	const auto state = button->lifetime().make_state<State>();
-	state->patternEmojiId = peer->profileBackgroundEmojiId();
+	state->patternEmojiId = NexReal(peer).profileBackgroundEmoji;
 	state->wearable = peer->emojiStatusId();
 
 	const auto resetUnique = [=] {
@@ -2189,7 +2204,7 @@ void EditPeerProfileColorSection(
 	};
 	setIndex(peer->emojiStatusId().collectible
 		? kUnsetColorIndex
-		: peer->colorProfileIndex().value_or(kUnsetColorIndex));
+		: NexReal(peer).profileColor.value_or(kUnsetColorIndex));
 
 	const auto margin = st::settingsColorRadioMargin;
 	const auto skip = st::settingsColorRadioSkip;
@@ -2535,7 +2550,7 @@ void SetupPeerColorSample(
 		peer,
 		Data::PeerUpdate::Flag::Color
 	) | rpl::map([=] {
-		return peer->colorIndex();
+		return NexReal(peer).color;
 	});
 	auto colorCollectibleValue = peer->session().changes().peerFlagsValue(
 		peer,
@@ -2547,7 +2562,7 @@ void SetupPeerColorSample(
 		peer,
 		Data::PeerUpdate::Flag::ColorProfile
 	) | rpl::map([=] {
-		return peer->colorProfileIndex();
+		return NexReal(peer).profileColor;
 	});
 	auto emojiStatusIdValue = peer->session().changes().peerFlagsValue(
 		peer,

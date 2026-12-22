@@ -515,4 +515,42 @@ void ChatThemeBox(
 	});
 }
 
+bool OpenChatLookFile(
+		not_null<Window::SessionController*> controller,
+		not_null<PeerData*> peer,
+		const QString &path) {
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return false;
+	}
+	const auto look = ChatLook::FromJson(
+		QJsonDocument::fromJson(file.read(2 * kMaxImage)).object());
+	if (look.empty()) {
+		return false;
+	}
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(u"Фон чата"_q));
+		box->setWidth(st::boxWideWidth);
+		const auto cache = box->lifetime().make_state<QImage>();
+		const auto preview = box->addRow(object_ptr<Ui::RpWidget>(box));
+		preview->resize(st::boxWideWidth, style::ConvertScale(200));
+		preview->paintRequest() | rpl::on_next([=] {
+			auto p = QPainter(preview);
+			PaintLook(p, preview->rect(), look, cache);
+		}, preview->lifetime());
+		box->addSkip(style::ConvertScale(12));
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			rpl::single(u"Поставить этот фон чату «%1»? Увидишь его "
+				"только ты."_q.arg(peer->name())),
+			st::boxLabel));
+		box->addButton(rpl::single(u"Поставить"_q), [=] {
+			SetChatLook(peer, look);
+			box->closeBox();
+		});
+		box->addButton(rpl::single(u"Отмена"_q), [=] { box->closeBox(); });
+	}));
+	return true;
+}
+
 } // namespace Nexgram

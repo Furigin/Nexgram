@@ -48,4 +48,10 @@ void ChatThemeBox(
 	not_null<Window::SessionController*> controller,
 	not_null<PeerData*> peer);
 
+// Открыть файл .nexchat из чата: предложить поставить этот фон чату.
+[[nodiscard]] bool OpenChatLookFile(
+	not_null<Window::SessionController*> controller,
+	not_null<PeerData*> peer,
+	const QString &path);
+
 } // namespace Nexgram

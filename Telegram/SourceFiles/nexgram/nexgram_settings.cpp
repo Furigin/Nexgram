@@ -16,6 +16,7 @@
 #include "settings/sections/settings_main.h"
 #include "settings/settings_builder.h"
 #include "ui/abstract_button.h"
+#include "ui/boxes/confirm_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
@@ -529,6 +530,48 @@ void BuildNexgram(SectionBuilder &builder) {
 	builder.addSkip();
 	builder.addDividerText(rpl::single(u"Свой фон для отдельного чата: "
 		"открой чат, нажми ⋮ и выбери «Фон чата»."_q));
+	builder.addSkip();
+
+	builder.addSubsectionTitle(rpl::single(u"WhatsApp"_q));
+	const auto background = builder.addButton({
+		.id = u"nexgram/whatsapp_background"_q,
+		.title = rpl::single(u"Запускать вместе с Nexgram"_q),
+		.icon = { &st::menuIconChats },
+		.toggled = rpl::single(Nexgram::WebAppsInBackground()),
+		.keywords = { u"whatsapp"_q, u"уведомления"_q },
+	});
+	if (background) {
+		background->toggledChanges(
+		) | rpl::on_next([=](bool toggled) {
+			Nexgram::SetWebAppsInBackground(toggled);
+		}, background->lifetime());
+	}
+	builder.addButton({
+		.id = u"nexgram/whatsapp_logout"_q,
+		.title = rpl::single(u"Выйти на этом компьютере"_q),
+		.icon = { &st::menuIconLeave },
+		.onClick = [=] {
+			if (!controller) {
+				return;
+			}
+			controller->show(Ui::MakeConfirmBox({
+				.text = u"Стереть вход в WhatsApp с этого компьютера? "
+					"Чтобы убрать его и из списка устройств, отключи "
+					"компьютер в WhatsApp на телефоне: «Связанные "
+					"устройства»."_q,
+				.confirmed = [=](Fn<void()> close) {
+					Nexgram::ForgetWebApp(Nexgram::WebApp::WhatsApp);
+					close();
+				},
+				.confirmText = u"Стереть"_q,
+				.cancelText = u"Отмена"_q,
+			}));
+		},
+	});
+	builder.addSkip();
+	builder.addDividerText(rpl::single(u"Уведомления придут, даже если окно "
+		"WhatsApp не открыто. Браузер внутри займёт несколько сотен мегабайт "
+		"памяти."_q));
 	builder.addSkip();
 
 	builder.addSubsectionTitle(rpl::single(u"Программа"_q));

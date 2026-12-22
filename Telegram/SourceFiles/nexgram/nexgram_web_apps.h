@@ -19,6 +19,12 @@ enum class WebApp {
 
 void OpenWebApp(WebApp app);
 
+// WhatsApp без окна сразу после запуска Nexgram — чтобы приходили
+// уведомления. По умолчанию выключено: браузер занимает память.
+[[nodiscard]] bool WebAppsInBackground();
+void SetWebAppsInBackground(bool enabled);
+void ScheduleWebAppsInBackground();
+
 // Выйти: закрыть окно и стереть данные входа с этого компьютера.
 void ForgetWebApp(WebApp app);
 

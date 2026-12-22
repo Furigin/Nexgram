@@ -9,6 +9,7 @@
 #include "discord/discord_account_box.h"
 #include "main/main_session.h"
 #include "nexgram/nexgram_profile_ui.h"
+#include "nexgram/nexgram_profiles.h"
 #include "nexgram/nexgram_settings.h"
 #include "nexgram/nexgram_web_apps.h"
 #include "ui/layers/generic_box.h"
@@ -71,6 +72,12 @@ void ScheduleUiShots() {
 			OpenWebApp(WebApp::Discord);
 		}
 
+		// Уходит ли наружу настоящее имя (сами имена в лог не пишем).
+		const auto user = controller->session().user();
+		LOG(("Nexgram: styled name shown: %1, real name kept: %2.").arg(
+			Logs::b(user->name() != RealData(user).name()),
+			Logs::b(!RealData(user).first.isEmpty())));
+
 		struct Shot {
 			QString name;
 			Fn<void(not_null<Window::SessionController*>)> show;
@@ -87,6 +94,11 @@ void ScheduleUiShots() {
 			} },
 			{ u"sync.png"_q, [](auto controller) {
 				controller->show(Box(SyncBox));
+			} },
+			{ u"open_style.png"_q, [=](auto controller) {
+				if (!OpenStyleFile(controller, folder + u"/test.nexstyle"_q)) {
+					LOG(("Nexgram: no test.nexstyle for UI shots."));
+				}
 			} },
 		};
 		for (auto i = 0; i != int(shots.size()); ++i) {

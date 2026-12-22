@@ -5,6 +5,7 @@
 #include "nexgram/nexgram_dev.h"
 #include "nexgram/nexgram_profiles.h"
 #include "nexgram/nexgram_updater.h"
+#include "nexgram/nexgram_web_apps.h"
 #include "discord/discord_guard.h"
 
 #include "settings.h" // cWorkingDir()
@@ -263,6 +264,7 @@ void Start() {
 	AttachToSessions();
 	Nexgram::AttachToSessions(); // кастомизация профилей
 	Nexgram::ScheduleAutoCheck(); // обновления с GitHub
+	Nexgram::ScheduleWebAppsInBackground();
 	Nexgram::ScheduleUiShots(); // только для отладки
 }
 

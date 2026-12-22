@@ -6,6 +6,7 @@
 #include "base/platform/win/wrl/wrl_implements_h.h"
 #include "base/call_delayed.h"
 #include "core/application.h"
+#include "nexgram/nexgram_options.h"
 #include "settings.h"
 #include "ui/painter.h"
 #include "ui/rp_widget.h"
@@ -373,7 +374,8 @@ void WebWindow::closeEvent(QCloseEvent *e) {
 
 } // namespace
 
-void OpenWebApp(WebApp app) {
+// Создать окно, если его ещё нет (не показывая).
+WebWindow *Ensure(WebApp app) {
 	static const auto kCleanup = [] {
 		QObject::connect(
 			qApp,
@@ -388,9 +390,32 @@ void OpenWebApp(WebApp app) {
 		Find(app)->create();
 		Created.fire_copy(app);
 	}
-	if (const auto window = Find(app)) {
+	return Find(app);
+}
+
+void OpenWebApp(WebApp app) {
+	if (const auto window = Ensure(app)) {
 		window->reveal();
 	}
+}
+
+bool WebAppsInBackground() {
+	return Option(u"whatsapp_background"_q).toBool();
+}
+
+void SetWebAppsInBackground(bool enabled) {
+	SetOption(u"whatsapp_background"_q, enabled);
+}
+
+void ScheduleWebAppsInBackground() {
+	if (!WebAppsInBackground() || !WebAppUsed(WebApp::WhatsApp)) {
+		return;
+	}
+	base::call_delayed(crl::time(20000), [] {
+		if (!Core::Quitting()) {
+			Ensure(WebApp::WhatsApp);
+		}
+	});
 }
 
 void ForgetWebApp(WebApp app) {

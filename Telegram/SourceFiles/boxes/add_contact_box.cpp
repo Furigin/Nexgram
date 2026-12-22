@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/add_contact_box.h"
+#include "nexgram/nexgram_profiles.h" // [Nexgram]
 
 #include "api/api_invite_links.h"
 #include "api/api_peer_photo.h"
@@ -1573,12 +1574,12 @@ EditNameBox::EditNameBox(
 	this,
 	st::defaultInputField,
 	tr::lng_signup_firstname(),
-	_user->firstName)
+	Nexgram::RealData(_user).first) // [Nexgram]
 , _last(
 	this,
 	st::defaultInputField,
 	tr::lng_signup_lastname(),
-	_user->lastName)
+	Nexgram::RealData(_user).last)
 , _invertOrder(langFirstNameGoesSecond())
 , _focus(focus) {
 }

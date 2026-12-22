@@ -158,6 +158,8 @@ set(ayugram_files
         discord/discord_chats.cpp
         discord/discord_chats.h
         discord/discord_guard.h
+        nexgram/nexgram_options.cpp
+        nexgram/nexgram_options.h
         nexgram/nexgram_profile_ui.cpp
         nexgram/nexgram_profile_ui.h
         nexgram/nexgram_api.cpp

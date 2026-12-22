@@ -30,6 +30,12 @@ void StyleBox(
 	not_null<Window::SessionController*> controller,
 	not_null<UserData*> user);
 
+// Открыть файл .nexstyle (например, из чата): превью и «Поставить себе».
+// false — это не стиль Nexgram.
+[[nodiscard]] bool OpenStyleFile(
+	not_null<Window::SessionController*> controller,
+	const QString &path);
+
 // Подключена ли синхронизация (видят ли оформление друзья).
 [[nodiscard]] rpl::producer<bool> SyncConnectedValue();
 

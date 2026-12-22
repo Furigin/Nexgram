@@ -32,7 +32,7 @@ Card MakeCard(not_null<UserData*> user, const ProfileStyle &style) {
 
 	// Имя: своё или настоящее, плюс символы после него.
 	auto name = style.name.isEmpty()
-		? (profiles ? profiles->originalName(user) : user->name())
+		? RealData(user).name()
 		: style.name;
 	if (!style.suffix.isEmpty()) {
 		name += ' ' + style.suffix;
@@ -44,7 +44,7 @@ Card MakeCard(not_null<UserData*> user, const ProfileStyle &style) {
 		? (u"Слушает: "_q + playing)
 		: !style.about.isEmpty()
 		? style.about
-		: user->about();
+		: RealData(user).about;
 	result.line.setText(st::defaultTextStyle, line.simplified());
 
 	// Аватарка: своя, иначе настоящая.
@@ -166,6 +166,29 @@ const std::vector<Preset> &Presets() {
 		{ u"Мята"_q, u"🍀"_q, 4, 0x1f9e89, 0xb5ead7, Decor::Bubbles },
 	};
 	return result;
+}
+
+Preset RandomPreset() {
+	auto &random = *QRandomGenerator::global();
+	// Два близких оттенка смотрятся лучше, чем совсем случайные.
+	const auto hue = random.bounded(360);
+	const auto shift = 25 + random.bounded(60);
+	const auto symbols = QStringList{
+		u"✨"_q, u"⚡"_q, u"🔥"_q, u"🌸"_q, u"🌊"_q, u"🍀"_q, u"👑"_q,
+		u"🌙"_q, u"🎧"_q, u"💎"_q, u"🚀"_q, u"🦊"_q,
+	};
+	return {
+		// Название задаёт рисунок, поэтому каждый раз новое.
+		.title = QString::number(random.generate()),
+		.suffix = symbols[random.bounded(int(symbols.size()))],
+		.nameColor = random.bounded(7),
+		.from = QColor::fromHsv(hue, 190, 110 + random.bounded(100)),
+		.to = QColor::fromHsv(
+			(hue + shift) % 360,
+			150 + random.bounded(80),
+			190 + random.bounded(60)),
+		.decor = Preset::Decor(random.bounded(6)),
+	};
 }
 
 QImage RenderPreset(const Preset &preset, QSize size) {

@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/peers/edit_contact_box.h"
+#include "nexgram/nexgram_profiles.h" // [Nexgram]
 
 #include "api/api_peer_photo.h"
 #include "api/api_text_entities.h"
@@ -321,14 +322,14 @@ void Controller::setupNameFields() {
 			_box,
 			st::defaultInputField,
 			tr::lng_signup_firstname(),
-			_user->firstName),
+			Nexgram::RealData(_user).first), // [Nexgram]
 		st::addContactFieldMargin);
 	const auto first = _firstNameField;
 	auto preparedLast = object_ptr<Ui::InputField>(
 		_box,
 		st::defaultInputField,
 		tr::lng_signup_lastname(),
-		_user->lastName);
+		Nexgram::RealData(_user).last);
 	const auto last = inverted
 		? _box->insertRow(
 			_box->rowsCount() - 1,

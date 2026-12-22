@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/storage_account.h"
+#include "nexgram/nexgram_profiles.h" // [Nexgram]
 
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -664,13 +665,13 @@ void Account::writeMap() {
 		}
 		auto result = QByteArray();
 		result.reserve(Serialize::peerSize(self)
-			+ Serialize::stringSize(self->about()));
+			+ Serialize::stringSize(Nexgram::RealData(self).about));
 		{
 			QBuffer buffer(&result);
 			buffer.open(QIODevice::WriteOnly);
 			QDataStream stream(&buffer);
 			Serialize::writePeer(stream, self);
-			stream << self->about();
+			stream << Nexgram::RealData(self).about; // [Nexgram]
 		}
 		return result;
 	}();

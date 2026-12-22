@@ -178,9 +178,15 @@ struct Profiles::Original {
 	int giftsCount = 0;
 
 	// Что мы поставили последним (чтобы отличить своё от серверного).
+	bool nameApplied = false;
 	QString appliedName;
 	DocumentId appliedStatus = 0;
+	bool aboutApplied = false;
 	QString appliedAbout;
+	uint8 appliedColor = 0;
+	DocumentId appliedBackground = 0;
+	std::optional<uint8> appliedProfileColor;
+	DocumentId appliedProfileBackground = 0;
 	PhotoId appliedPhoto = 0;
 	int appliedGifts = -1;
 	size_t appliedCover = 0;
@@ -263,15 +269,43 @@ std::optional<ProfileStyle> Profiles::style(UserId id) const {
 	return std::nullopt;
 }
 
-QString Profiles::originalName(not_null<UserData*> user) const {
+RealUser Profiles::real(not_null<UserData*> user) const {
+	auto result = RealUser{
+		.first = user->firstName,
+		.last = user->lastName,
+		.about = user->about(),
+		.color = user->colorIndex(),
+		.backgroundEmoji = user->backgroundEmojiId(),
+		.profileColor = user->colorProfileIndex(),
+		.profileBackgroundEmoji = user->profileBackgroundEmojiId(),
+	};
 	const auto i = _originals.find(peerToUser(user->id));
 	if (i == end(_originals) || !i->second) {
-		return user->name();
+		return result;
 	}
-	const auto &original = *i->second;
-	return original.last.isEmpty()
-		? original.first
-		: (original.first + ' ' + original.last);
+	// Подменяем только то, что сейчас действительно наше: сервер мог уже
+	// прислать новое значение поверх.
+	const auto &o = *i->second;
+	if (o.nameApplied && user->name() == o.appliedName) {
+		result.first = o.first;
+		result.last = o.last;
+	}
+	if (o.aboutApplied && user->about() == o.appliedAbout) {
+		result.about = o.about;
+	}
+	if (result.color == o.appliedColor) {
+		result.color = o.color;
+	}
+	if (result.backgroundEmoji == o.appliedBackground) {
+		result.backgroundEmoji = o.background;
+	}
+	if (result.profileColor == o.appliedProfileColor) {
+		result.profileColor = o.profileColor;
+	}
+	if (result.profileBackgroundEmoji == o.appliedProfileBackground) {
+		result.profileBackgroundEmoji = o.profileBackground;
+	}
+	return result;
 }
 
 ProfileStyle Profiles::local(UserId id) const {
@@ -657,6 +691,10 @@ void Profiles::apply(not_null<UserData*> user) {
 		original->profileColor = user->colorProfileIndex();
 		original->profileBackground = user->profileBackgroundEmojiId();
 		original->about = user->about();
+		original->appliedColor = original->color;
+		original->appliedBackground = original->background;
+		original->appliedProfileColor = original->profileColor;
+		original->appliedProfileBackground = original->profileBackground;
 		original->photoId = user->userpicPhotoId();
 		original->photo = user->userpicLocation();
 		original->photoVideo = user->userpicHasVideo();
@@ -667,26 +705,38 @@ void Profiles::apply(not_null<UserData*> user) {
 	using Flag = Data::PeerUpdate::Flag;
 	auto flags = Data::PeerUpdate::Flags();
 
-	// Имя (+ символы после него).
-	if (user->name() != o->appliedName && !o->appliedName.isEmpty()) {
-		// Сервер прислал новое имя поверх нашего — это новый оригинал.
+	// Имя (+ символы после него). Если сейчас стоит не наше — значит, его
+	// прислал сервер, и это новый оригинал. Так же и со всем остальным.
+	if (!o->nameApplied || user->name() != o->appliedName) {
 		o->first = user->firstName;
 		o->last = user->lastName;
+		o->nameApplied = false;
 	}
-	const auto originalName = o->last.isEmpty()
-		? o->first
-		: (o->first + ' ' + o->last);
-	const auto wantName = (s.name.isEmpty() ? originalName : s.name)
-		+ (s.suffix.isEmpty() ? QString() : (' ' + s.suffix));
-	if (user->name() != wantName) {
+	if (!s.name.isEmpty() || !s.suffix.isEmpty()) {
+		const auto real = o->last.isEmpty()
+			? o->first
+			: (o->first + ' ' + o->last);
+		const auto wanted = (s.name.isEmpty() ? real : s.name)
+			+ (s.suffix.isEmpty() ? QString() : (' ' + s.suffix));
+		if (user->name() != wanted) {
+			user->setName(
+				wanted,
+				QString(),
+				user->nameOrPhone,
+				user->username());
+			flags |= Flag::Name;
+		}
+		o->nameApplied = true;
+		o->appliedName = user->name();
+	} else if (o->nameApplied) {
 		user->setName(
-			wantName,
-			QString(),
+			o->first,
+			o->last,
 			user->nameOrPhone,
 			user->username());
+		o->nameApplied = false;
 		flags |= Flag::Name;
 	}
-	o->appliedName = (wantName == originalName) ? QString() : wantName;
 
 	// Эмодзи-статус.
 	const auto currentStatus = user->emojiStatusId().documentId;
@@ -703,6 +753,18 @@ void Profiles::apply(not_null<UserData*> user) {
 	o->appliedStatus = wantStatus.documentId;
 
 	// Цвета и узоры.
+	if (user->colorIndex() != o->appliedColor) {
+		o->color = user->colorIndex();
+	}
+	if (user->backgroundEmojiId() != o->appliedBackground) {
+		o->background = user->backgroundEmojiId();
+	}
+	if (user->colorProfileIndex() != o->appliedProfileColor) {
+		o->profileColor = user->colorProfileIndex();
+	}
+	if (user->profileBackgroundEmojiId() != o->appliedProfileBackground) {
+		o->profileBackground = user->profileBackgroundEmojiId();
+	}
 	if (user->changeColorIndex(
 			s.color >= 0 ? uint8(s.color) : o->color)) {
 		flags |= Flag::Color;
@@ -725,18 +787,29 @@ void Profiles::apply(not_null<UserData*> user) {
 		flags |= Flag::ColorProfile;
 	}
 
+	o->appliedColor = user->colorIndex();
+	o->appliedBackground = user->backgroundEmojiId();
+	o->appliedProfileColor = user->colorProfileIndex();
+	o->appliedProfileBackground = user->profileBackgroundEmojiId();
+
 	// «О себе».
-	if (user->about() != o->appliedAbout && !o->appliedAbout.isEmpty()) {
+	if (!o->aboutApplied || user->about() != o->appliedAbout) {
 		o->about = user->about();
+		o->aboutApplied = false;
 	}
-	const auto wantAbout = s.about.isEmpty() ? o->about : s.about;
-	if (user->setAbout(wantAbout)) {
-		flags |= Flag::About;
+	if (!s.about.isEmpty() || o->aboutApplied) {
+		if (user->setAbout(s.about.isEmpty() ? o->about : s.about)) {
+			flags |= Flag::About;
+		}
+		o->aboutApplied = !s.about.isEmpty();
+		o->appliedAbout = user->about();
 	}
-	o->appliedAbout = s.about.isEmpty() ? QString() : wantAbout;
 
 	// Аватарка — картинка прямо в памяти, как у собеседников Discord.
-	if (user->userpicPhotoId() != o->appliedPhoto && o->appliedPhoto) {
+	const auto wantPhoto = s.avatar.isEmpty() ? 0 : AvatarPhotoId(s.avatar);
+	if (user->userpicPhotoId() != o->appliedPhoto
+		&& user->userpicPhotoId() != wantPhoto
+		&& (o->appliedPhoto || wantPhoto)) {
 		o->photoId = user->userpicPhotoId();
 		o->photo = user->userpicLocation();
 		o->photoVideo = user->userpicHasVideo();
@@ -786,6 +859,21 @@ void Profiles::apply(not_null<UserData*> user) {
 	if (!maybe) {
 		_originals.remove(id); // всё вернули — оригинал больше не нужен
 	}
+}
+
+RealUser RealData(not_null<UserData*> user) {
+	if (const auto profiles = Profiles::Find(&user->session())) {
+		return profiles->real(user);
+	}
+	return {
+		.first = user->firstName,
+		.last = user->lastName,
+		.about = user->about(),
+		.color = user->colorIndex(),
+		.backgroundEmoji = user->backgroundEmojiId(),
+		.profileColor = user->colorProfileIndex(),
+		.profileBackgroundEmoji = user->profileBackgroundEmojiId(),
+	};
 }
 
 QImage ProfileCover(not_null<PeerData*> peer) {

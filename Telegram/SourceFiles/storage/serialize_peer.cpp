@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/serialize_peer.h"
+#include "nexgram/nexgram_profiles.h" // [Nexgram]
 
 #include "data/data_channel.h"
 #include "data/data_chat.h"
@@ -94,8 +95,9 @@ uint32 peerSize(not_null<PeerData*> peer) {
 		const auto botInlinePlaceholder = user->isBot()
 			? user->botInfo->inlinePlaceholder
 			: QString();
-		result += stringSize(user->firstName)
-			+ stringSize(user->lastName)
+		const auto real = Nexgram::RealData(user); // [Nexgram]
+		result += stringSize(real.first)
+			+ stringSize(real.last)
 			+ stringSize(user->phone())
 			+ stringSize(user->username())
 			+ sizeof(quint64) // access
@@ -138,9 +140,10 @@ void writePeer(QDataStream &stream, not_null<PeerData*> peer) {
 		const auto botInlinePlaceholder = user->isBot()
 			? user->botInfo->inlinePlaceholder
 			: QString();
+		const auto real = Nexgram::RealData(user); // [Nexgram]
 		stream
-			<< user->firstName
-			<< user->lastName
+			<< real.first
+			<< real.last
 			<< user->phone()
 			<< user->username()
 			<< quint64(user->accessHash())

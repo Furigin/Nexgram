@@ -53,6 +53,24 @@ struct ProfileStyle {
 	[[nodiscard]] static ProfileStyle FromJson(const QJsonObject &json);
 };
 
+// Настоящие данные пользователя. Всё, что уходит на серверы Telegram или
+// сохраняется в его файлы, берём отсюда: иначе придуманное имя из
+// оформления могло бы стать настоящим.
+struct RealUser {
+	QString first;
+	QString last;
+	QString about;
+	uint8 color = 0;
+	DocumentId backgroundEmoji = 0;
+	std::optional<uint8> profileColor;
+	DocumentId profileBackgroundEmoji = 0;
+
+	[[nodiscard]] QString name() const {
+		return last.isEmpty() ? first : (first + ' ' + last);
+	}
+};
+[[nodiscard]] RealUser RealData(not_null<UserData*> user);
+
 class Profiles final {
 public:
 	explicit Profiles(not_null<Main::Session*> session);
@@ -63,8 +81,8 @@ public:
 	// Итоговое оформление пользователя (с учётом приоритета).
 	[[nodiscard]] std::optional<ProfileStyle> style(UserId id) const;
 
-	// Имя без нашего оформления.
-	[[nodiscard]] QString originalName(not_null<UserData*> user) const;
+	// Настоящие данные пользователя, без нашего оформления.
+	[[nodiscard]] RealUser real(not_null<UserData*> user) const;
 
 	[[nodiscard]] ProfileStyle local(UserId id) const;
 	void setLocal(UserId id, ProfileStyle style);

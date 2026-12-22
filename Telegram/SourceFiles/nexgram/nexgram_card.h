@@ -41,6 +41,7 @@ struct Preset {
 };
 
 [[nodiscard]] const std::vector<Preset> &Presets();
+[[nodiscard]] Preset RandomPreset();
 [[nodiscard]] QImage RenderPreset(const Preset &preset, QSize size);
 
 } // namespace Nexgram

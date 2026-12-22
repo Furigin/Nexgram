@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "apiwrap.h"
+#include "nexgram/nexgram_profiles.h" // [Nexgram]
 
 #include "discord/discord_chats.h" // [Discord fork]
 
@@ -4433,10 +4434,11 @@ void ApiWrap::shareContact(
 		}
 		return;
 	}
+	const auto real = Nexgram::RealData(user); // [Nexgram]
 	return sendSharedContact(
 		phone,
-		user->firstName,
-		user->lastName,
+		real.first,
+		real.last,
 		userId,
 		QString(),
 		caption,
