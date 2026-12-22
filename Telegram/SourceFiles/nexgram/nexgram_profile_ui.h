@@ -30,6 +30,12 @@ void StyleBox(
 	not_null<Window::SessionController*> controller,
 	not_null<UserData*> user);
 
+// Ночной стиль по расписанию. changed — после сохранения.
+void NightBox(
+	not_null<Ui::GenericBox*> box,
+	not_null<UserData*> user,
+	Fn<void()> changed);
+
 // Открыть файл .nexstyle (например, из чата): превью и «Поставить себе».
 // false — это не стиль Nexgram.
 [[nodiscard]] bool OpenStyleFile(

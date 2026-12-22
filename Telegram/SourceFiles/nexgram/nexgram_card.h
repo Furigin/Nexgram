@@ -4,6 +4,7 @@
 // где меняется сразу при правке.
 #pragma once
 
+#include "nexgram/nexgram_effects.h"
 #include "ui/text/text.h"
 
 class UserData;
@@ -19,6 +20,7 @@ struct Card {
 	QImage userpic;
 	QColor from;
 	QColor to;
+	LiveLook live;
 };
 
 // Как будет выглядеть профиль пользователя с этим оформлением.
@@ -26,7 +28,8 @@ struct Card {
 	not_null<UserData*> user,
 	const ProfileStyle &style);
 
-void PaintCard(QPainter &p, QRect rect, const Card &card);
+// now — время для анимации (crl::now()).
+void PaintCard(QPainter &p, QRect rect, const Card &card, crl::time now);
 
 // Готовый стиль: обложка рисуется кодом, поэтому ничего качать не нужно.
 struct Preset {
@@ -38,6 +41,7 @@ struct Preset {
 	QColor from;
 	QColor to;
 	Decor decor = Decor::Bubbles;
+	LiveLook live;
 };
 
 [[nodiscard]] const std::vector<Preset> &Presets();

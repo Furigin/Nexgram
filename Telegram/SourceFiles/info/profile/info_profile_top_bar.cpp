@@ -844,6 +844,11 @@ void TopBar::updateCollectibleStatus() {
 		_hasGradientBg = true;
 	}
 	nexRefreshAnimatedAvatar();
+	_nexLive = Nexgram::ProfileLive(_peer);
+	if (_nexLive.any() && !_nexAnimating) {
+		_nexAnimating = true;
+		Nexgram::Animate(this, [=] { return _nexLive.any(); });
+	}
 	_solidBg = (colorProfile && colorProfile->bg.size() == 1)
 		? std::make_optional(colorProfile->bg.front())
 		: std::nullopt;
@@ -3286,6 +3291,9 @@ void TopBar::paintEvent(QPaintEvent *e) {
 	if (_patternEmoji && _patternEmoji->ready()) {
 		paintAnimatedPattern(p, clipBounds, geometry);
 	}
+	// [Nexgram] Анимация из оформления — под аватаркой и текстом.
+	const auto nexNow = _nexLive.any() ? crl::now() : crl::time();
+	Nexgram::PaintEffect(p, rect(), _nexLive.effect, nexNow);
 
 	if (clipBounds.bottom() >= geometry.top()
 		&& clipBounds.top() <= geometry.bottom()) {
@@ -3296,6 +3304,7 @@ void TopBar::paintEvent(QPaintEvent *e) {
 		paintUserpic(p, geometry);
 		paintStoryOutline(p, geometry);
 	}
+	Nexgram::PaintFrame(p, geometry, _nexLive.frame, nexNow); // [Nexgram]
 
 	paintTabSubtitle(p);
 }

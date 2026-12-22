@@ -261,17 +261,6 @@ void SaveStyle(const QString &title, const ProfileStyle &style) {
 	}
 }
 
-// Чужой стиль: берём вид, но имя, аватарку и «О себе» оставляем свои.
-[[nodiscard]] ProfileStyle KeepIdentity(
-		ProfileStyle look,
-		const ProfileStyle &mine) {
-	look.name = mine.name;
-	look.about = mine.about;
-	look.avatar = mine.avatar;
-	look.avatarGif = mine.avatarGif;
-	return look;
-}
-
 [[nodiscard]] QImage StyleThumbnail(const ProfileStyle &style) {
 	const auto cover = QImage::fromData(style.cover);
 	return cover.isNull()
@@ -396,6 +385,278 @@ private:
 	}
 	return result;
 }
+
+// Живые образцы: анимации обложки (плитками) или рамки (кружками).
+class LivePicker final : public Ui::RpWidget {
+public:
+	using Paint = Fn<void(QPainter &p, QRect rect, int index)>;
+
+	struct Args {
+		int count = 0;
+		int columns = 3;
+		int height = 0; // одной ячейки
+		Paint paint;
+		Fn<QString(int)> title;
+		int selected = 0;
+	};
+
+	LivePicker(QWidget *parent, Args &&args)
+	: RpWidget(parent)
+	, _args(std::move(args)) {
+		setCursor(style::cur_pointer);
+		Animate(this, [] { return true; });
+	}
+
+	[[nodiscard]] int selected() const {
+		return _args.selected;
+	}
+	void setSelected(int index) {
+		_args.selected = index;
+		update();
+	}
+	[[nodiscard]] rpl::producer<> changes() const {
+		return _changes.events();
+	}
+
+private:
+	[[nodiscard]] int skip() const {
+		return style::ConvertScale(8);
+	}
+	[[nodiscard]] QRect cell(int i) const {
+		const auto w = (width() - (_args.columns - 1) * skip())
+			/ _args.columns;
+		return QRect(
+			(i % _args.columns) * (w + skip()),
+			(i / _args.columns) * (_args.height + skip()),
+			w,
+			_args.height);
+	}
+	int resizeGetHeight(int newWidth) override {
+		const auto rows = (_args.count + _args.columns - 1) / _args.columns;
+		return rows * (_args.height + skip()) - skip();
+	}
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto radius = st::boxRadius;
+		for (auto i = 0; i != _args.count; ++i) {
+			const auto rect = cell(i);
+			auto path = QPainterPath();
+			path.addRoundedRect(rect, radius, radius);
+			p.save();
+			p.setClipPath(path);
+			auto gradient = QLinearGradient(rect.topLeft(), rect.bottomRight());
+			gradient.setColorAt(0., QColor(0x3a, 0x2a, 0x68));
+			gradient.setColorAt(1., QColor(0x1d, 0x4e, 0x78));
+			p.fillRect(rect, gradient);
+			_args.paint(p, rect, i);
+			p.restore();
+			if (i == _args.selected) {
+				const auto line = style::ConvertScale(2);
+				p.setPen(QPen(st::windowActiveTextFg->c, line));
+				p.setBrush(Qt::NoBrush);
+				p.drawRoundedRect(
+					QRectF(rect).marginsRemoved(QMarginsF(
+						line / 2.,
+						line / 2.,
+						line / 2.,
+						line / 2.)),
+					radius,
+					radius);
+			}
+			p.setPen(Qt::white);
+			p.setFont(st::normalFont);
+			p.drawText(
+				rect.marginsRemoved({ 0, 0, 0, style::ConvertScale(6) }),
+				Qt::AlignHCenter | Qt::AlignBottom,
+				st::normalFont->elided(
+					_args.title(i),
+					rect.width() - style::ConvertScale(8)));
+		}
+	}
+	void mousePressEvent(QMouseEvent *e) override {
+		for (auto i = 0; i != _args.count; ++i) {
+			if (cell(i).contains(e->pos())) {
+				setSelected(i);
+				_changes.fire({});
+				return;
+			}
+		}
+	}
+
+	Args _args;
+	rpl::event_stream<> _changes;
+
+};
+
+[[nodiscard]] object_ptr<LivePicker> MakeEffectPicker(
+		QWidget *parent,
+		Effect selected) {
+	return object_ptr<LivePicker>(parent, LivePicker::Args{
+		.count = int(Effect::Count),
+		.columns = 3,
+		.height = style::ConvertScale(64),
+		.paint = [](QPainter &p, QRect rect, int index) {
+			PaintEffect(p, rect, Effect(index), crl::now());
+		},
+		.title = [](int index) { return EffectTitle(Effect(index)); },
+		.selected = int(selected),
+	});
+}
+
+[[nodiscard]] object_ptr<LivePicker> MakeFramePicker(
+		QWidget *parent,
+		QImage userpic,
+		Frame selected) {
+	return object_ptr<LivePicker>(parent, LivePicker::Args{
+		.count = int(Frame::Count),
+		.columns = 4,
+		.height = style::ConvertScale(84),
+		.paint = [=](QPainter &p, QRect rect, int index) {
+			const auto size = style::ConvertScale(38);
+			const auto place = QRect(
+				rect.x() + (rect.width() - size) / 2,
+				rect.y() + style::ConvertScale(14),
+				size,
+				size);
+			auto circle = QPainterPath();
+			circle.addEllipse(place);
+			p.save();
+			p.setClipPath(circle, Qt::IntersectClip);
+			p.drawImage(place, userpic);
+			p.restore();
+			PaintFrame(p, place, Frame(index), crl::now());
+		},
+		.title = [](int index) { return FrameTitle(Frame(index)); },
+		.selected = int(selected),
+	});
+}
+
+// Готовый стиль как оформление (имя и аватарка остаются от base).
+[[nodiscard]] ProfileStyle StyleFromPreset(
+		const Preset &preset,
+		ProfileStyle base) {
+	base.cover = PrepareCover(RenderPreset(preset, QSize(1280, 480)));
+	base.suffix = preset.suffix;
+	base.color = preset.nameColor;
+	base.live = preset.live;
+	return base;
+}
+
+[[nodiscard]] QString NightLabel(const NightStyle &night) {
+	return night.enabled
+		? u"с %1:00 до %2:00"_q.arg(night.from).arg(night.till)
+		: u"выключен"_q;
+}
+
+} // namespace
+
+void NightBox(
+		not_null<Ui::GenericBox*> box,
+		not_null<UserData*> user,
+		Fn<void()> changed) {
+	const auto profiles = Profiles::Find(&user->session());
+	if (!profiles) {
+		return;
+	}
+	struct State {
+		ProfileStyle style;
+		Card card;
+	};
+	const auto state = box->lifetime().make_state<State>();
+	const auto night = profiles->night();
+	state->style = night.style.empty()
+		? StyleFromPreset(Presets()[7], ProfileStyle()) // «Полночь»
+		: night.style;
+
+	box->setTitle(rpl::single(u"Ночной стиль"_q));
+	box->setWidth(st::boxWideWidth);
+	const auto enabled = box->addRow(object_ptr<Ui::Checkbox>(
+		box,
+		u"Менять стиль на ночь"_q,
+		night.enabled || night.style.empty(),
+		st::defaultBoxCheckbox));
+	box->addSkip(style::ConvertScale(12));
+
+	const auto preview = box->addRow(object_ptr<Ui::RpWidget>(box));
+	preview->resize(st::boxWideWidth, style::ConvertScale(132));
+	const auto refresh = [=] {
+		state->card = MakeCard(
+			user,
+			state->style.withIdentityOf(profiles->own()));
+		preview->update();
+	};
+	refresh();
+	preview->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(preview);
+		PaintCard(p, preview->rect(), state->card, crl::now());
+	}, preview->lifetime());
+	Animate(preview, [=] { return state->card.live.any(); });
+	box->addSkip(style::ConvertScale(12));
+
+	const auto hours = [&](const QString &text, int value) {
+		const auto field = box->addRow(object_ptr<Ui::InputField>(
+			box,
+			st::defaultInputField,
+			rpl::single(text),
+			QString::number(value)));
+		field->setMaxLength(2);
+		return field;
+	};
+	const auto from = hours(u"С какого часа (0–23)"_q, night.from);
+	const auto till = hours(u"До какого часа (0–23)"_q, night.till);
+	box->addSkip(style::ConvertScale(12));
+
+	const auto presets = box->addRow(
+		object_ptr<StylePicker>(box, PresetItems()));
+	presets->chosen() | rpl::on_next([=](int index) {
+		state->style = StyleFromPreset(Presets()[index], ProfileStyle());
+		refresh();
+	}, box->lifetime());
+
+	// «Мои стили» здесь только выбираются, удалять их — в окне профиля.
+	auto items = SavedItems();
+	if (!items.empty()) {
+		for (auto &item : items) {
+			item.removable = false;
+		}
+		box->addSkip(style::ConvertScale(12));
+		const auto saved = box->addRow(
+			object_ptr<StylePicker>(box, std::move(items)));
+		saved->chosen() | rpl::on_next([=](int index) {
+			const auto list = SavedStyles();
+			if (index < int(list.size())) {
+				state->style = list[index].style;
+				refresh();
+			}
+		}, box->lifetime());
+	}
+
+	const auto hour = [](not_null<Ui::InputField*> field) {
+		auto ok = false;
+		const auto value = field->getLastText().trimmed().toInt(&ok);
+		return (ok && value >= 0 && value <= 23) ? value : -1;
+	};
+	box->addButton(rpl::single(u"Сохранить"_q), [=] {
+		if (hour(from) < 0) {
+			from->showError();
+		} else if (hour(till) < 0 || hour(till) == hour(from)) {
+			till->showError();
+		} else {
+			profiles->setNight({
+				.enabled = enabled->checked(),
+				.from = hour(from),
+				.till = hour(till),
+				.style = state->style,
+			});
+			changed();
+			box->closeBox();
+		}
+	});
+	box->addButton(rpl::single(u"Отмена"_q), [=] { box->closeBox(); });
+}
+
+namespace {
 
 void StyleTitleBox(not_null<Ui::GenericBox*> box, Fn<void(QString)> done) {
 	box->setTitle(rpl::single(u"Название стиля"_q));
@@ -752,8 +1013,10 @@ void StyleBox(
 				st::boxRowPadding.right(),
 				style::ConvertScale(8),
 			}),
-			state->card);
+			state->card,
+			crl::now());
 	}, preview->lifetime());
+	Animate(preview, [=] { return state->card.live.any(); });
 
 	const auto title = [&](const QString &text) {
 		box->addRow(
@@ -858,6 +1121,26 @@ void StyleBox(
 	button(u"Сохранить текущий в «Мои стили»"_q, rpl::single(QString()), [=] {
 		saveClicks->fire({});
 	});
+
+	// --- Анимация ------------------------------------------------------------
+	title(u"Анимация обложки"_q);
+	const auto effect = box->addRow(
+		MakeEffectPicker(box, state->style.live.effect));
+	title(u"Рамка аватарки"_q);
+	const auto frame = box->addRow(MakeFramePicker(
+		box,
+		MakeCard(user, state->style).userpic,
+		state->style.live.frame));
+	if (self) {
+		const auto label = box->lifetime().make_state<
+			rpl::variable<QString>
+		>(NightLabel(profiles->night()));
+		button(u"Ночной стиль"_q, label->value(), [=] {
+			box->uiShow()->showBox(Box(NightBox, user, crl::guard(box, [=] {
+				*label = NightLabel(profiles->night());
+			})));
+		});
+	}
 
 	// --- Имя -----------------------------------------------------------------
 	title(u"Имя и о себе"_q);
@@ -1014,6 +1297,10 @@ void StyleBox(
 		style.profileColor = profileColor->selected();
 		style.about = about->getLastText().trimmed();
 		style.cardHtml = card->getLastText().trimmed();
+		style.live = {
+			.effect = Effect(effect->selected()),
+			.frame = Frame(frame->selected()),
+		};
 		return style;
 	};
 	const auto fill = [=](ProfileStyle style) {
@@ -1023,6 +1310,8 @@ void StyleBox(
 		card->setText(style.cardHtml);
 		color->setSelected(style.color);
 		profileColor->setSelected(style.profileColor);
+		effect->setSelected(int(style.live.effect));
+		frame->setSelected(int(style.live.frame));
 		state->style = std::move(style);
 		updateLabels();
 		state->refresh();
@@ -1073,14 +1362,12 @@ void StyleBox(
 		suffix->changes() | rpl::to_empty,
 		about->changes() | rpl::to_empty,
 		color->changes(),
-		profileColor->changes()
+		profileColor->changes(),
+		effect->changes(),
+		frame->changes()
 	) | rpl::on_next([=] { state->refresh(); }, box->lifetime());
 	const auto applyPreset = [=](const Preset &preset) {
-		auto style = collect();
-		style.cover = PrepareCover(RenderPreset(preset, QSize(1280, 480)));
-		style.suffix = preset.suffix;
-		style.color = preset.nameColor;
-		fill(std::move(style));
+		fill(StyleFromPreset(preset, collect()));
 	};
 	presets->chosen() | rpl::on_next([=](int index) {
 		applyPreset(Presets()[index]);
@@ -1155,8 +1442,7 @@ bool OpenStyleFile(
 		return false;
 	}
 	const auto title = json.value(u"title"_q).toString(u"Стиль"_q).left(30);
-	const auto style = KeepIdentity(
-		ProfileStyle::FromJson(json),
+	const auto style = ProfileStyle::FromJson(json).withIdentityOf(
 		profiles->own());
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(u"Стиль «%1»"_q.arg(title)));
@@ -1167,8 +1453,9 @@ bool OpenStyleFile(
 		preview->resize(st::boxWideWidth, style::ConvertScale(132));
 		preview->paintRequest() | rpl::on_next([=] {
 			auto p = QPainter(preview);
-			PaintCard(p, preview->rect(), *card);
+			PaintCard(p, preview->rect(), *card, crl::now());
 		}, preview->lifetime());
+		Animate(preview, [=] { return card->live.any(); });
 		box->addSkip(style::ConvertScale(12));
 		box->addRow(object_ptr<Ui::FlatLabel>(
 			box,

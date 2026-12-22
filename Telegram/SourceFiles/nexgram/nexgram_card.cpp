@@ -29,6 +29,7 @@ Card MakeCard(not_null<UserData*> user, const ProfileStyle &style) {
 	const auto profiles = Profiles::Find(session);
 	const auto id = peerToUser(user->id);
 	auto result = Card();
+	result.live = style.live;
 
 	// Имя: своё или настоящее, плюс символы после него.
 	auto name = style.name.isEmpty()
@@ -76,7 +77,7 @@ Card MakeCard(not_null<UserData*> user, const ProfileStyle &style) {
 	return result;
 }
 
-void PaintCard(QPainter &p, QRect rect, const Card &card) {
+void PaintCard(QPainter &p, QRect rect, const Card &card, crl::time now) {
 	auto hq = PainterHighQualityEnabler(p);
 	const auto radius = st::boxRadius * 2;
 	auto path = QPainterPath();
@@ -107,6 +108,7 @@ void PaintCard(QPainter &p, QRect rect, const Card &card) {
 	shade.setColorAt(0., QColor(0, 0, 0, 40));
 	shade.setColorAt(1., QColor(0, 0, 0, 130));
 	p.fillRect(rect, shade);
+	PaintEffect(p, rect, card.live.effect, now);
 
 	const auto padding = style::ConvertScale(20);
 	const auto userpic = UserpicSize();
@@ -118,12 +120,16 @@ void PaintCard(QPainter &p, QRect rect, const Card &card) {
 	const auto border = style::ConvertScale(3);
 	p.setPen(Qt::NoPen);
 	p.setBrush(QColor(255, 255, 255, 230));
-	p.drawEllipse(place.marginsAdded({ border, border, border, border }));
+	if (card.live.frame == Frame::None) {
+		p.drawEllipse(
+			place.marginsAdded({ border, border, border, border }));
+	}
 	auto circle = QPainterPath();
 	circle.addEllipse(place);
 	p.setClipPath(circle, Qt::IntersectClip);
 	p.drawImage(place, card.userpic);
 	p.restore();
+	PaintFrame(p, place, card.live.frame, now);
 
 	const auto left = place.x() + userpic + padding;
 	const auto width = rect.x() + rect.width() - padding - left;
@@ -155,15 +161,24 @@ void PaintCard(QPainter &p, QRect rect, const Card &card) {
 const std::vector<Preset> &Presets() {
 	using Decor = Preset::Decor;
 	static const auto result = std::vector<Preset>{
-		{ u"Космос"_q, u"✨"_q, 2, 0x1a1040, 0x6a2fb5, Decor::Stars },
-		{ u"Закат"_q, u"🌅"_q, 1, 0xff5f6d, 0xffb347, Decor::Hills },
-		{ u"Неон"_q, u"⚡"_q, 6, 0xff2d95, 0x5b2dff, Decor::Grid },
-		{ u"Сакура"_q, u"🌸"_q, 6, 0xf78fb3, 0xffd1dc, Decor::Petals },
-		{ u"Океан"_q, u"🌊"_q, 5, 0x0f4c81, 0x2ec4d6, Decor::Waves },
-		{ u"Лес"_q, u"🌿"_q, 3, 0x134e4a, 0x6fbf73, Decor::Hills },
-		{ u"Золото"_q, u"👑"_q, 1, 0x7a4b00, 0xf6c453, Decor::Bubbles },
-		{ u"Полночь"_q, u"🌙"_q, 5, 0x0b1026, 0x33456f, Decor::Stars },
-		{ u"Мята"_q, u"🍀"_q, 4, 0x1f9e89, 0xb5ead7, Decor::Bubbles },
+		{ u"Космос"_q, u"✨"_q, 2, 0x1a1040, 0x6a2fb5, Decor::Stars,
+			{ Effect::Stars, Frame::Orbit } },
+		{ u"Закат"_q, u"🌅"_q, 1, 0xff5f6d, 0xffb347, Decor::Hills,
+			{ Effect::Fireflies, Frame::Gold } },
+		{ u"Неон"_q, u"⚡"_q, 6, 0xff2d95, 0x5b2dff, Decor::Grid,
+			{ Effect::Rain, Frame::Neon } },
+		{ u"Сакура"_q, u"🌸"_q, 6, 0xf78fb3, 0xffd1dc, Decor::Petals,
+			{ Effect::Petals, Frame::Pulse } },
+		{ u"Океан"_q, u"🌊"_q, 5, 0x0f4c81, 0x2ec4d6, Decor::Waves,
+			{ Effect::Bubbles, Frame::None } },
+		{ u"Лес"_q, u"🌿"_q, 3, 0x134e4a, 0x6fbf73, Decor::Hills,
+			{ Effect::Fireflies, Frame::None } },
+		{ u"Золото"_q, u"👑"_q, 1, 0x7a4b00, 0xf6c453, Decor::Bubbles,
+			{ Effect::Fireflies, Frame::Gold } },
+		{ u"Полночь"_q, u"🌙"_q, 5, 0x0b1026, 0x33456f, Decor::Stars,
+			{ Effect::Snow, Frame::None } },
+		{ u"Мята"_q, u"🍀"_q, 4, 0x1f9e89, 0xb5ead7, Decor::Bubbles,
+			{ Effect::Bubbles, Frame::Rainbow } },
 	};
 	return result;
 }
@@ -188,6 +203,10 @@ Preset RandomPreset() {
 			150 + random.bounded(80),
 			190 + random.bounded(60)),
 		.decor = Preset::Decor(random.bounded(6)),
+		.live = {
+			.effect = Effect(1 + random.bounded(int(Effect::Count) - 1)),
+			.frame = Frame(random.bounded(int(Frame::Count))),
+		},
 	};
 }
 
@@ -203,7 +222,12 @@ QImage RenderPreset(const Preset &preset, QSize size) {
 	p.fillRect(result.rect(), gradient);
 
 	// Одинаковое зерно — одинаковый рисунок в превью и в профиле.
-	auto random = QRandomGenerator(uint(qHash(preset.title, 7)));
+	// qHash не годится: в каждом запуске он даёт другое число.
+	auto seed = uint(17);
+	for (const auto ch : preset.title) {
+		seed = seed * 31 + ch.unicode();
+	}
+	auto random = QRandomGenerator(seed);
 	const auto rnd = [&](double from, double till) {
 		return from + random.generateDouble() * (till - from);
 	};

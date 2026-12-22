@@ -25,6 +25,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
+#include <QtCore/QTime>
 #include <QtGui/QImage>
 
 namespace Nexgram {
@@ -33,6 +34,7 @@ namespace {
 constexpr auto kRequestAgain = 10 * 60 * crl::time(1000);
 constexpr auto kStartupFetchDelay = 15 * crl::time(1000);
 constexpr auto kMaxStartupFetch = 200;
+constexpr auto kNightCheck = 60 * crl::time(1000);
 
 base::flat_map<not_null<Main::Session*>, std::unique_ptr<Profiles>> All;
 rpl::lifetime AttachLifetime;
@@ -66,7 +68,17 @@ bool ProfileStyle::empty() const {
 		&& avatar.isEmpty()
 		&& gifts.empty()
 		&& cover.isEmpty()
-		&& avatarGif.isEmpty();
+		&& avatarGif.isEmpty()
+		&& !live.any();
+}
+
+ProfileStyle ProfileStyle::withIdentityOf(const ProfileStyle &mine) const {
+	auto result = *this;
+	result.name = mine.name;
+	result.about = mine.about;
+	result.avatar = mine.avatar;
+	result.avatarGif = mine.avatarGif;
+	return result;
 }
 
 QJsonObject ProfileStyle::toJson() const {
@@ -116,6 +128,12 @@ QJsonObject ProfileStyle::toJson() const {
 		}
 		result.insert(u"gifts"_q, list);
 	}
+	if (live.effect != Effect::None) {
+		result.insert(u"effect"_q, EffectId(live.effect));
+	}
+	if (live.frame != Frame::None) {
+		result.insert(u"frame"_q, FrameId(live.frame));
+	}
 	return result;
 }
 
@@ -150,6 +168,10 @@ ProfileStyle ProfileStyle::FromJson(const QJsonObject &json) {
 	if (gif.size() <= 800 * 1024) {
 		result.avatarGif = gif;
 	}
+	result.live = {
+		.effect = EffectFromId(json.value(u"effect"_q).toString()),
+		.frame = FrameFromId(json.value(u"frame"_q).toString()),
+	};
 	for (const auto &value : json.value(u"gifts"_q).toArray()) {
 		const auto id = value.toString().toULongLong();
 		if (id && result.gifts.size() < 30) {
@@ -223,6 +245,10 @@ Profiles::Profiles(not_null<Main::Session*> session) : _session(session) {
 
 	applyAll();
 
+	_nightTimer.setCallback([=] { checkNight(); });
+	_nightTimer.callEach(kNightCheck);
+	checkNight();
+
 	if (_showNowPlaying) {
 		StartNowPlaying([=](QString text, QByteArray cover) {
 			setOwnNowPlaying(text, cover);
@@ -263,8 +289,11 @@ std::optional<ProfileStyle> Profiles::style(UserId id) const {
 		return i->second;
 	} else if (const auto j = _synced.find(id); j != end(_synced)) {
 		return j->second;
-	} else if (id == _session->userId() && !_own.empty()) {
-		return _own;
+	} else if (id == _session->userId()) {
+		auto active = ownActive();
+		return active.empty()
+			? std::nullopt
+			: std::make_optional(std::move(active));
 	}
 	return std::nullopt;
 }
@@ -332,14 +361,49 @@ ProfileStyle Profiles::own() const {
 
 void Profiles::setOwn(ProfileStyle style) {
 	_own = std::move(style);
+	publishOwn();
+}
+
+void Profiles::publishOwn() {
 	save();
 	const auto self = _session->user();
 	apply(self);
 	_updated.fire_copy(peerToUser(self->id));
 	Discord::Backend::Instance().send(QJsonObject{
 		{ u"type"_q, u"nex_publish"_q },
-		{ u"style"_q, _own.toJson() },
+		{ u"style"_q, ownActive().toJson() },
 	});
+}
+
+ProfileStyle Profiles::ownActive() const {
+	return (_nightNow && !_night.style.empty())
+		? _night.style.withIdentityOf(_own)
+		: _own;
+}
+
+NightStyle Profiles::night() const {
+	return _night;
+}
+
+void Profiles::setNight(NightStyle night) {
+	_night = std::move(night);
+	_nightNow = false;
+	checkNight();
+	publishOwn();
+}
+
+void Profiles::checkNight() {
+	const auto hour = QTime::currentTime().hour();
+	const auto from = _night.from;
+	const auto till = _night.till;
+	// 22–8 переходит через полночь, 1–5 — нет.
+	const auto now = _night.enabled && ((from <= till)
+		? (hour >= from && hour < till)
+		: (hour >= from || hour < till));
+	if (_nightNow != now) {
+		_nightNow = now;
+		publishOwn();
+	}
 }
 
 void Profiles::setSynced(UserId id, ProfileStyle style) {
@@ -630,6 +694,14 @@ void Profiles::load() {
 		}
 	}
 	_showNowPlaying = json.value(u"show_now_playing"_q).toBool();
+	const auto night = json.value(u"night"_q).toObject();
+	_night = {
+		.enabled = night.value(u"enabled"_q).toBool(),
+		.from = std::clamp(night.value(u"from"_q).toInt(22), 0, 23),
+		.till = std::clamp(night.value(u"till"_q).toInt(8), 0, 23),
+		.style = ProfileStyle::FromJson(
+			night.value(u"style"_q).toObject()),
+	};
 }
 
 void Profiles::save() const {
@@ -648,6 +720,14 @@ void Profiles::save() const {
 		{ u"local"_q, writeMap(_local) },
 		{ u"synced"_q, writeMap(_synced) },
 		{ u"own"_q, _own.toJson() },
+		// Для бэкенда: что публиковать сразу после входа на сервер.
+		{ u"own_active"_q, ownActive().toJson() },
+		{ u"night"_q, QJsonObject{
+			{ u"enabled"_q, _night.enabled },
+			{ u"from"_q, _night.from },
+			{ u"till"_q, _night.till },
+			{ u"style"_q, _night.style.toJson() },
+		} },
 		{ u"notes"_q, notes },
 		{ u"show_now_playing"_q, _showNowPlaying },
 	};
@@ -837,7 +917,9 @@ void Profiles::apply(not_null<UserData*> user) {
 	}
 
 	// Обложка и GIF-аватарка рисуются в шапке профиля — сообщаем ей.
-	const auto coverKey = qHash(s.cover) ^ (qHash(s.avatarGif) << 1);
+	const auto coverKey = qHash(s.cover)
+		^ (qHash(s.avatarGif) << 1)
+		^ size_t(int(s.live.effect) * 100 + int(s.live.frame));
 	if (coverKey != o->appliedCover) {
 		o->appliedCover = coverKey;
 		_coverCache.remove(id);
@@ -888,6 +970,15 @@ QByteArray ProfileAnimatedAvatar(not_null<PeerData*> peer) {
 	return profiles
 		? profiles->animatedAvatar(peerToUser(user->id))
 		: QByteArray();
+}
+
+LiveLook ProfileLive(not_null<PeerData*> peer) {
+	const auto user = peer->asUser();
+	const auto profiles = user ? Profiles::Find(&peer->session()) : nullptr;
+	const auto style = profiles
+		? profiles->style(peerToUser(user->id))
+		: std::nullopt;
+	return style ? style->live : LiveLook();
 }
 
 void AttachToSessions() {

@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "nexgram/nexgram_effects.h" // [Nexgram]
 #include "base/object_ptr.h"
 #include "data/data_boosts.h"
 #include "info/profile/tabs/info_profile_tab_top_bar_bindings.h"
@@ -355,6 +356,8 @@ private:
 	struct NexAnimatedAvatar;
 	void nexRefreshAnimatedAvatar();
 	QImage _nexCover;
+	Nexgram::LiveLook _nexLive;
+	bool _nexAnimating = false;
 	std::unique_ptr<NexAnimatedAvatar> _nexAnimated;
 	QPainterPath _cachedClipPath;
 	std::unique_ptr<Ui::Text::CustomEmoji> _patternEmoji;

@@ -7,7 +7,9 @@
 #include "ayu/ui/settings/settings_general.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "discord/discord_account_box.h"
+#include "info/profile/info_profile_top_bar.h"
 #include "main/main_session.h"
+#include "nexgram/nexgram_effects.h"
 #include "nexgram/nexgram_profile_ui.h"
 #include "nexgram/nexgram_profiles.h"
 #include "nexgram/nexgram_settings.h"
@@ -33,6 +35,10 @@ void SaveBox(const QString &path) {
 	for (const auto widget : QApplication::allWidgets()) {
 		if (dynamic_cast<Ui::GenericBox*>(widget) && widget->isVisible()) {
 			widget->parentWidget()->parentWidget()->grab().save(path);
+			// И всё содержимое целиком, без прокрутки.
+			widget->grab().save(QString(path).replace(
+				u".png"_q,
+				u"_full.png"_q));
 		}
 	}
 }
@@ -94,6 +100,92 @@ void ScheduleUiShots() {
 			} },
 			{ u"sync.png"_q, [](auto controller) {
 				controller->show(Box(SyncBox));
+			} },
+			{ u"night.png"_q, [](auto controller) {
+				controller->show(Box(
+					NightBox,
+					controller->session().user(),
+					[] {}));
+			} },
+			{ u"effects.png"_q, [=](auto) {
+				// Все анимации и рамки в два разных момента времени.
+				auto image = QImage(1260, 760, QImage::Format_RGB32);
+				image.fill(QColor(0x2a, 0x22, 0x50));
+				auto p = QPainter(&image);
+				for (auto i = 1; i != int(Effect::Count); ++i) {
+					for (auto j = 0; j != 2; ++j) {
+						const auto rect = QRect(
+							(i - 1) * 210 + 5,
+							j * 210 + 5,
+							200,
+							200);
+						p.fillRect(rect, QColor(0x3b, 0x2f, 0x78));
+						PaintEffect(p, rect, Effect(i), 4100 + j * 1100);
+					}
+				}
+				for (auto i = 1; i != int(Frame::Count); ++i) {
+					for (auto j = 0; j != 2; ++j) {
+						const auto rect = QRect(
+							(i - 1) * 210 + 55,
+							450 + j * 160,
+							100,
+							100);
+						p.setPen(Qt::NoPen);
+						p.setBrush(QColor(0x8a, 0x80, 0xb8));
+						p.drawEllipse(rect);
+						PaintFrame(p, rect, Frame(i), 4100 + j * 600);
+					}
+				}
+				p.end();
+				// Сколько стоит один кадр шапки профиля.
+				auto frame = QImage(
+					QSize(420, 300) * style::DevicePixelRatio(),
+					QImage::Format_ARGB32_Premultiplied);
+				frame.setDevicePixelRatio(style::DevicePixelRatio());
+				for (auto i = 1; i != int(Effect::Count); ++i) {
+					auto q = QPainter(&frame);
+					const auto start = crl::profile();
+					for (auto j = 0; j != 50; ++j) {
+						PaintEffect(q, { 0, 0, 420, 300 }, Effect(i), j * 33);
+						PaintFrame(q, { 160, 80, 100, 100 }, Frame(i), j * 33);
+					}
+					LOG(("Nexgram: %1 + %2: %3 ms per frame.").arg(
+						EffectId(Effect(i)),
+						FrameId(Frame(i))).arg(
+							(crl::profile() - start) / 50000.,
+							0,
+							'f',
+							2));
+				}
+				image.save(folder + u"/effects_all.png"_q);
+			} },
+			{ u"profile.png"_q, [=](auto controller) {
+				// Шапка профиля с анимацией. Стиль ставим локально (он не
+				// публикуется) и сразу после снимка убираем.
+				const auto user = controller->session().user();
+				const auto id = controller->session().userId();
+				const auto profiles = Profiles::Find(&controller->session());
+				if (!profiles || !profiles->local(id).empty()) {
+					return;
+				}
+				auto style = profiles->ownActive();
+				style.live = { Effect::Stars, Frame::Neon };
+				profiles->setLocal(id, style);
+				controller->showPeerInfo(user);
+				base::call_delayed(kStep / 2, [=] {
+					for (const auto widget : QApplication::allWidgets()) {
+						if (dynamic_cast<Info::Profile::TopBar*>(widget)
+							&& widget->isVisible()) {
+							widget->grab().save(folder + u"/top_bar.png"_q);
+						}
+					}
+					if (const auto controller = Controller()) {
+						if (const auto profiles = Profiles::Find(
+								&controller->session())) {
+							profiles->setLocal(id, ProfileStyle());
+						}
+					}
+				});
 			} },
 			{ u"open_style.png"_q, [=](auto controller) {
 				if (!OpenStyleFile(controller, folder + u"/test.nexstyle"_q)) {

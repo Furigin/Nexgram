@@ -170,6 +170,8 @@ set(ayugram_files
         nexgram/nexgram_chat_themes.h
         nexgram/nexgram_dev.cpp
         nexgram/nexgram_dev.h
+        nexgram/nexgram_effects.cpp
+        nexgram/nexgram_effects.h
         nexgram/nexgram_now_playing.cpp
         nexgram/nexgram_now_playing.h
         nexgram/nexgram_profiles.cpp

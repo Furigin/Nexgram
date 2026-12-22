@@ -59,14 +59,15 @@ rpl::variable<QString> UpdateStatus;
 	const auto refresh = [=] {
 		state->card = Nexgram::MakeCard(
 			user,
-			profiles ? profiles->own() : Nexgram::ProfileStyle());
+			profiles ? profiles->ownActive() : Nexgram::ProfileStyle());
 		raw->update();
 	};
 	refresh();
 	raw->paintRequest() | rpl::on_next([=] {
 		auto p = QPainter(raw);
-		Nexgram::PaintCard(p, raw->rect(), state->card);
+		Nexgram::PaintCard(p, raw->rect(), state->card, crl::now());
 	}, raw->lifetime());
+	Nexgram::Animate(raw, [=] { return state->card.live.any(); });
 	raw->setClickedCallback([=] {
 		controller->show(Box(Nexgram::StyleBox, controller, user));
 	});

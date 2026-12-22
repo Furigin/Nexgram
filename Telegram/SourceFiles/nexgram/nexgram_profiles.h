@@ -14,6 +14,9 @@
 // Хранится в tdata/nexgram/profiles.json.
 #pragma once
 
+#include "base/timer.h"
+#include "nexgram/nexgram_effects.h"
+
 #include <QtCore/QJsonObject>
 
 class PeerData;
@@ -47,10 +50,22 @@ struct ProfileStyle {
 	std::vector<uint64> gifts;             // ID подарков в витрине (до 30)
 	QByteArray cover;                      // обложка шапки профиля (JPEG)
 	QByteArray avatarGif;                  // анимированная аватарка (GIF)
+	LiveLook live;                         // анимация обложки и рамка аватарки
+
+	// Взять только вид: имя, «О себе» и аватарку оставить от mine.
+	[[nodiscard]] ProfileStyle withIdentityOf(const ProfileStyle &mine) const;
 
 	[[nodiscard]] bool empty() const;
 	[[nodiscard]] QJsonObject toJson() const;
 	[[nodiscard]] static ProfileStyle FromJson(const QJsonObject &json);
+};
+
+// Ночной стиль: с from до till часов профиль выглядит по-другому.
+struct NightStyle {
+	bool enabled = false;
+	int from = 22;
+	int till = 8;
+	ProfileStyle style;
 };
 
 // Настоящие данные пользователя. Всё, что уходит на серверы Telegram или
@@ -87,8 +102,13 @@ public:
 	[[nodiscard]] ProfileStyle local(UserId id) const;
 	void setLocal(UserId id, ProfileStyle style);
 
+	// Своё оформление: own() — дневное (его правят в окне), ownActive() —
+	// то, что видно прямо сейчас с учётом ночного стиля.
 	[[nodiscard]] ProfileStyle own() const;
+	[[nodiscard]] ProfileStyle ownActive() const;
 	void setOwn(ProfileStyle style); // + публикация на сервер
+	[[nodiscard]] NightStyle night() const;
+	void setNight(NightStyle night);
 
 	void setSynced(UserId id, ProfileStyle style);
 
@@ -132,11 +152,16 @@ private:
 	void applyAll();
 	void apply(not_null<UserData*> user);
 	void handleBackend(const QJsonObject &message);
+	void publishOwn();
+	void checkNight();
 
 	const not_null<Main::Session*> _session;
 	base::flat_map<UserId, ProfileStyle> _local;
 	base::flat_map<UserId, ProfileStyle> _synced;
 	ProfileStyle _own;
+	NightStyle _night;
+	bool _nightNow = false;
+	base::Timer _nightTimer;
 	base::flat_map<UserId, std::unique_ptr<Original>> _originals;
 	base::flat_map<UserId, crl::time> _requested;
 	base::flat_map<UserId, QString> _notes;
@@ -160,5 +185,6 @@ void AttachToSessions();
 // Для шапки профиля (info_profile_top_bar.cpp): своя обложка и GIF-аватарка.
 [[nodiscard]] QImage ProfileCover(not_null<PeerData*> peer);
 [[nodiscard]] QByteArray ProfileAnimatedAvatar(not_null<PeerData*> peer);
+[[nodiscard]] LiveLook ProfileLive(not_null<PeerData*> peer);
 
 } // namespace Nexgram
