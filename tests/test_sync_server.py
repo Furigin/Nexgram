@@ -86,7 +86,9 @@ async def scenario(tmp: Path):
             data.mkdir(parents=True)
             (tmp / name / "nexgram").mkdir()
             (tmp / name / "nexgram" / "profiles.json").write_text(
-                json.dumps({"own": own}), encoding="utf-8")
+                # Публиковаться должен активный стиль (ночью это не own).
+                json.dumps({"own": {"v": 1, "name": "дневной"}, "own_active": own}),
+                encoding="utf-8")
             sent = []
             sync = profile_sync.ProfileSync(data, sent.append)
             sync.config["server"] = URL

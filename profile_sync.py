@@ -164,7 +164,9 @@ class ProfileSync:
     async def _publish_current(self):
         """Сразу после входа: оформление могли настроить ещё до подключения."""
         try:
-            own = json.loads(self.profiles_path.read_text(encoding="utf-8")).get("own") or {}
+            saved = json.loads(self.profiles_path.read_text(encoding="utf-8"))
+            # own_active — с учётом ночного стиля (Nexgram 0.7 и новее).
+            own = saved.get("own_active") or saved.get("own") or {}
         except (OSError, ValueError):
             own = {}
         if own and own != {"v": 1}:
