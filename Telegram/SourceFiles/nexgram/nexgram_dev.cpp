@@ -4,16 +4,23 @@
 #include "base/call_delayed.h"
 #include "core/application.h"
 #include "data/data_user.h"
+#include "ayu/ui/settings/settings_chats.h"
 #include "ayu/ui/settings/settings_general.h"
 #include "ayu/ui/settings/settings_main.h"
 #include "discord/discord_account_box.h"
 #include "info/profile/info_profile_top_bar.h"
 #include "main/main_session.h"
+#include "nexgram/nexgram_card.h"
 #include "nexgram/nexgram_effects.h"
 #include "nexgram/nexgram_profile_ui.h"
 #include "nexgram/nexgram_profiles.h"
 #include "nexgram/nexgram_settings.h"
+#include "nexgram/nexgram_themes.h"
 #include "nexgram/nexgram_web_apps.h"
+#include "ui/style/style_core_palette.h"
+#include "ui/color_contrast.h"
+#include "window/themes/window_theme.h"
+#include "window/themes/window_themes_embedded.h"
 #include "ui/layers/generic_box.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
@@ -41,6 +48,87 @@ void SaveBox(const QString &path) {
 				u"_full.png"_q));
 		}
 	}
+}
+
+// Самый слабый контраст текста по важным местам интерфейса.
+[[nodiscard]] QString WeakestContrast(const style::palette &palette) {
+	struct Pair {
+		QString name;
+		style::color text;
+		style::color back;
+	};
+	const auto pairs = std::vector<Pair>{
+		{ u"window"_q, palette.windowFg(), palette.windowBg() },
+		{ u"subtext"_q, palette.windowSubTextFg(), palette.windowBg() },
+		{ u"dialog"_q, palette.dialogsNameFg(), palette.dialogsBg() },
+		{ u"dialog-active"_q, palette.dialogsNameFgActive(), palette.dialogsBgActive() },
+		{ u"in"_q, palette.historyTextInFg(), palette.msgInBg() },
+		{ u"out"_q, palette.historyTextOutFg(), palette.msgOutBg() },
+		{ u"out-link"_q, palette.historyLinkOutFg(), palette.msgOutBg() },
+		{ u"in-link"_q, palette.historyLinkInFg(), palette.msgInBg() },
+		{ u"button"_q, palette.activeButtonFg(), palette.activeButtonBg() },
+	};
+	auto worst = 100.;
+	auto name = QString();
+	for (const auto &pair : pairs) {
+		const auto value = Ui::CountContrast(pair.text->c, pair.back->c);
+		if (worst > value) {
+			worst = value;
+			name = pair.name;
+		}
+	}
+	return u"%1 (%2)"_q.arg(worst, 0, 'f', 2).arg(name);
+}
+
+void CheckThemes(
+		not_null<Window::SessionController*> controller,
+		const QString &folder) {
+	using namespace Window::Theme;
+	const auto grab = [&](const QString &name) {
+		auto section = object_ptr<Settings::NexgramSettings>(
+			nullptr,
+			controller);
+		section->resizeToWidth(420);
+		section->grab().save(folder + '/' + name + u".png"_q);
+		section.destroy();
+		auto chats = object_ptr<Settings::AyuChats>(nullptr, controller);
+		chats->resizeToWidth(420);
+		chats->grab(QRect(0, 0, 420, 900)).save(
+			folder + '/' + name + u"_chat.png"_q);
+		chats.destroy();
+	};
+	for (const auto light : { false, true }) {
+		LOG(("Nexgram: theme base light:%1 contrast %2").arg(
+			Logs::b(light),
+			WeakestContrast(*PrepareEmbeddedPalette(
+				light ? EmbeddedType::DayBlue : EmbeddedType::Night,
+				std::nullopt))));
+		for (const auto &preset : Presets()) {
+			const auto palette = AppThemePalette(
+				ThemeFromPreset(preset, light));
+			LOG(("Nexgram: theme %1 light:%2 contrast %3").arg(
+				preset.title,
+				Logs::b(light),
+				palette ? WeakestContrast(*palette) : u"FAILED"_q));
+		}
+	}
+
+	// Поставить тему, потом вернуть прежнюю и сравнить побайтно.
+	const auto colors = style::main_palette::save();
+	const auto paper = Background()->paper().key();
+	const auto image = Background()->prepared();
+	const auto applied = ApplyAppTheme(ThemeFromPreset(Presets()[0], false));
+	grab(u"theme_space"_q);
+	const auto second = ApplyAppTheme(ThemeFromPreset(Presets()[3], true));
+	grab(u"theme_sakura_light"_q);
+	RestoreAppTheme();
+	LOG(("Nexgram: themes applied: %1 %2, restored colors: %3, paper: %4, "
+		"image: %5.").arg(
+			Logs::b(applied),
+			Logs::b(second),
+			Logs::b(colors == style::main_palette::save()),
+			Logs::b(paper == Background()->paper().key()),
+			Logs::b(image == Background()->prepared())));
 }
 
 } // namespace
@@ -84,6 +172,11 @@ void ScheduleUiShots() {
 			Logs::b(user->name() != RealData(user).name()),
 			Logs::b(!RealData(user).first.isEmpty())));
 
+		if (qEnvironmentVariableIsSet("NEXGRAM_UI_SHOT_THEMES")) {
+			CheckThemes(controller, folder);
+			return;
+		}
+
 		struct Shot {
 			QString name;
 			Fn<void(not_null<Window::SessionController*>)> show;
@@ -100,6 +193,9 @@ void ScheduleUiShots() {
 			} },
 			{ u"sync.png"_q, [](auto controller) {
 				controller->show(Box(SyncBox));
+			} },
+			{ u"themes.png"_q, [](auto controller) {
+				controller->show(Box(ThemesBox, controller));
 			} },
 			{ u"night.png"_q, [](auto controller) {
 				controller->show(Box(

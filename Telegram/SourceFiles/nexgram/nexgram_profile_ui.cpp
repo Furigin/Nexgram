@@ -532,8 +532,15 @@ private:
 	});
 }
 
-// Готовый стиль как оформление (имя и аватарка остаются от base).
-[[nodiscard]] ProfileStyle StyleFromPreset(
+[[nodiscard]] QString NightLabel(const NightStyle &night) {
+	return night.enabled
+		? u"с %1:00 до %2:00"_q.arg(night.from).arg(night.till)
+		: u"выключен"_q;
+}
+
+} // namespace
+
+ProfileStyle StyleFromPreset(
 		const Preset &preset,
 		ProfileStyle base) {
 	base.cover = PrepareCover(RenderPreset(preset, QSize(1280, 480)));
@@ -543,13 +550,23 @@ private:
 	return base;
 }
 
-[[nodiscard]] QString NightLabel(const NightStyle &night) {
-	return night.enabled
-		? u"с %1:00 до %2:00"_q.arg(night.from).arg(night.till)
-		: u"выключен"_q;
+void AddPresetGrid(not_null<Ui::GenericBox*> box, Fn<void(int)> chosen) {
+	const auto grid = box->addRow(
+		object_ptr<StylePicker>(box, PresetItems()));
+	grid->chosen() | rpl::on_next(chosen, grid->lifetime());
 }
 
-} // namespace
+void AddBoxButton(
+		not_null<Ui::GenericBox*> box,
+		const QString &text,
+		Fn<void()> callback) {
+	box->addRow(
+		object_ptr<Ui::SettingsButton>(
+			box,
+			rpl::single(text),
+			st::settingsButtonNoIcon),
+		style::margins())->setClickedCallback(std::move(callback));
+}
 
 void NightBox(
 		not_null<Ui::GenericBox*> box,

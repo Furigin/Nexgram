@@ -1,8 +1,8 @@
 ; Установщик Nexgram (Inno Setup 6).
 ;
-; Сборка:  ISCC.exe /DMyAppVersion=0.7.0 Telegram\build\nexgram_setup.iss
+; Сборка:  ISCC.exe /DMyAppVersion=0.8.0 Telegram\build\nexgram_setup.iss
 ; Берёт готовую сборку из out\Release (Nexgram.exe, modules, nexgram_backend)
-; и кладёт установщик туда же: out\Release\Nexgram-0.7.0-x64-setup.exe.
+; и кладёт установщик туда же: out\Release\Nexgram-0.8.0-x64-setup.exe.
 ;
 ; Ставится в %APPDATA%\Nexgram без прав администратора. Рядом с exe сразу
 ; создаётся папка tdata — так Nexgram хранит данные у себя и не смешивается
@@ -10,7 +10,7 @@
 ; данные (tdata) НЕ удаляются.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.7.0"
+  #define MyAppVersion "0.8.0"
 #endif
 #define MyAppName "Nexgram"
 #define MyAppPublisher "Furigin"

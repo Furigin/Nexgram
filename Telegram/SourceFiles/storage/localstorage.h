@@ -83,6 +83,17 @@ void cancelTask(TaskId id);
 
 void writeTheme(const Window::Theme::Saved &saved);
 void clearTheme();
+
+// [Nexgram] Отложить файлы текущих темы и фона (следующая тема запишется в
+// новые) и поставить их обратно. reapply должен перечитать тему; во время
+// него фон на диск не пишется, чтобы не затереть возвращённый файл.
+struct ThemeStash {
+	quint64 theme = 0;
+	quint64 background = 0;
+};
+[[nodiscard]] std::optional<ThemeStash> stashTheme();
+void restoreTheme(const ThemeStash &stash, Fn<void()> reapply);
+
 [[nodiscard]] Window::Theme::Saved readThemeAfterSwitch();
 
 [[nodiscard]] Window::Theme::Object ReadThemeContent();

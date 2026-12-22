@@ -1202,6 +1202,41 @@ void clearTheme() {
 	writeTheme(Window::Theme::Saved());
 }
 
+std::optional<ThemeStash> stashTheme() {
+	if (_themeKeyLegacy) {
+		return std::nullopt; // очень старое хранилище не трогаем
+	}
+	const auto night = Window::Theme::IsNightMode();
+	auto &theme = night ? _themeKeyNight : _themeKeyDay;
+	auto &background = night ? _backgroundKeyNight : _backgroundKeyDay;
+	_useGlobalBackgroundKeys = true;
+	const auto result = ThemeStash{
+		.theme = base::take(theme),
+		.background = base::take(background),
+	};
+	writeSettings();
+	return result;
+}
+
+void restoreTheme(const ThemeStash &stash, Fn<void()> reapply) {
+	const auto night = Window::Theme::IsNightMode();
+	auto &theme = night ? _themeKeyNight : _themeKeyDay;
+	auto &background = night ? _backgroundKeyNight : _backgroundKeyDay;
+	if (theme && theme != stash.theme) {
+		ClearKey(theme, _basePath);
+	}
+	if (background && background != stash.background) {
+		ClearKey(background, _basePath);
+	}
+	theme = stash.theme;
+	background = stash.background;
+	writeSettings();
+
+	_backgroundCanWrite = false;
+	reapply();
+	_backgroundCanWrite = true;
+}
+
 void InitialLoadTheme() {
 	const auto key = (_themeKeyLegacy != 0)
 		? _themeKeyLegacy

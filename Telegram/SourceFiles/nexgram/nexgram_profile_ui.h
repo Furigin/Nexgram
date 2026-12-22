@@ -17,6 +17,9 @@ class SessionController;
 
 namespace Nexgram {
 
+struct Preset;
+struct ProfileStyle;
+
 // Добавить в профиль пользователя карточку и кнопку «Оформление (Nexgram)».
 void AddProfileBlock(
 	Ui::VerticalBlocks &blocks,
@@ -29,6 +32,18 @@ void StyleBox(
 	not_null<Ui::GenericBox*> box,
 	not_null<Window::SessionController*> controller,
 	not_null<UserData*> user);
+
+// Готовый стиль как оформление (имя и аватарка остаются от base).
+[[nodiscard]] ProfileStyle StyleFromPreset(
+	const Preset &preset,
+	ProfileStyle base);
+
+// Общие кирпичики окон Nexgram: сетка готовых стилей и строка-кнопка.
+void AddPresetGrid(not_null<Ui::GenericBox*> box, Fn<void(int)> chosen);
+void AddBoxButton(
+	not_null<Ui::GenericBox*> box,
+	const QString &text,
+	Fn<void()> callback);
 
 // Ночной стиль по расписанию. changed — после сохранения.
 void NightBox(

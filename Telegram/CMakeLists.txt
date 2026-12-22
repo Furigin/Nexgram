@@ -178,6 +178,8 @@ set(ayugram_files
         nexgram/nexgram_profiles.h
         nexgram/nexgram_settings.cpp
         nexgram/nexgram_settings.h
+        nexgram/nexgram_themes.cpp
+        nexgram/nexgram_themes.h
         nexgram/nexgram_updater.cpp
         nexgram/nexgram_updater.h
         nexgram/nexgram_web_apps.cpp

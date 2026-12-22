@@ -11,6 +11,7 @@
 #include "nexgram/nexgram_card.h"
 #include "nexgram/nexgram_profile_ui.h"
 #include "nexgram/nexgram_profiles.h"
+#include "nexgram/nexgram_themes.h"
 #include "nexgram/nexgram_updater.h"
 #include "nexgram/nexgram_web_apps.h"
 #include "settings/sections/settings_main.h"
@@ -350,6 +351,16 @@ void BuildTiles(SectionBuilder &builder) {
 					session->user()));
 			},
 		});
+		tiles->add({
+			.icon = st::menuIconChangeColors,
+			.title = u"Темы"_q,
+			.subtitle = rpl::single(u"Весь Nexgram"_q),
+			.from = QColor(0x8b, 0x5c, 0xf6),
+			.to = QColor(0x3b, 0x4f, 0xe0),
+			.onClick = [=] {
+				controller->show(Box(Nexgram::ThemesBox, controller));
+			},
+		});
 		const auto music = [=] {
 			if (!profiles || !profiles->showNowPlaying()) {
 				return u"Выключено"_q;
@@ -416,6 +427,14 @@ void BuildTiles(SectionBuilder &builder) {
 			.from = QColor(0x36, 0xa9, 0xf5),
 			.to = QColor(0x1f, 0x6f, 0xd6),
 			.onClick = [=] { controller->show(Box(Nexgram::SyncBox)); },
+		});
+		tiles->add({
+			.icon = st::menuIconGiftPremium,
+			.title = u"Удиви меня"_q,
+			.subtitle = rpl::single(u"Случайная тема"_q),
+			.from = QColor(0xf7, 0x58, 0x9b),
+			.to = QColor(0xf5, 0x8a, 0x3c),
+			.onClick = [=] { Nexgram::ApplyRandomAppTheme(controller); },
 		});
 		tiles->add({
 			.icon = st::menuIconSettings,

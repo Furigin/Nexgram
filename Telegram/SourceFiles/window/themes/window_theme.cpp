@@ -1545,6 +1545,11 @@ void ResetToSomeDefault() {
 		IsNightMode());
 }
 
+void ReapplySaved() {
+	Background()->reapplyWithNightMode(std::nullopt, IsNightMode());
+	KeepApplied();
+}
+
 bool LoadFromFile(
 		const QString &path,
 		not_null<Instance*> out,

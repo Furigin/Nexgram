@@ -104,6 +104,7 @@ void ToggleNightModeWithConfirmation(
 	not_null<Controller*> window,
 	Fn<void()> toggle);
 void ResetToSomeDefault();
+void ReapplySaved(); // [Nexgram] перечитать тему и фон с диска
 [[nodiscard]] bool IsNonDefaultBackground();
 // Counts a theme being applied but not kept yet.
 [[nodiscard]] std::optional<EmbeddedType> CurrentEmbeddedType();
@@ -257,6 +258,7 @@ private:
 	friend void ToggleNightMode();
 	friend void ToggleNightMode(const QString &themePath);
 	friend void ResetToSomeDefault();
+	friend void ReapplySaved();
 	friend void KeepApplied();
 	friend void KeepFromEditor(
 		const QByteArray &originalContent,
