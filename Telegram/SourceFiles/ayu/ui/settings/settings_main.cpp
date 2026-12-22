@@ -13,7 +13,6 @@
 
 #include "lang_auto.h"
 #include "ayu/ui/settings/settings_appearance.h"
-#include "ayu/ui/settings/settings_ayu.h"
 #include "ayu/ui/settings/settings_chats.h"
 #include "ayu/ui/settings/settings_filters.h"
 #include "ayu/ui/settings/settings_general.h"
@@ -45,40 +44,13 @@ using namespace Builder;
 
 namespace {
 
-void BuildLogo(SectionBuilder &builder) {
-	builder.add([](const WidgetContext &ctx) -> SectionBuilder::WidgetToAdd {
-		auto logo = object_ptr<Ui::RpWidget>(ctx.container);
-		const auto logoRaw = logo.data();
-		logoRaw->resize(
-			st::settingsCloudPasswordIconSize,
-			st::settingsCloudPasswordIconSize);
-		logoRaw->setNaturalWidth(st::settingsCloudPasswordIconSize);
-		logoRaw->paintRequest(
-		) | rpl::on_next([=] {
-			auto p = QPainter(logoRaw);
-			const auto image = AyuAssets::currentAppLogoPad();
-			if (!image.isNull()) {
-				const auto size = st::settingsCloudPasswordIconSize;
-				const auto scaled = image.scaled(
-					size * style::DevicePixelRatio(),
-					size * style::DevicePixelRatio(),
-					Qt::KeepAspectRatio,
-					Qt::SmoothTransformation);
-				p.drawImage(QRect(0, 0, size, size), scaled);
-			}
-		}, logoRaw->lifetime());
-		return { .widget = std::move(logo), .align = style::al_top };
-	});
-}
-
 void BuildVersionInfo(SectionBuilder &builder) {
 	builder.add([](const WidgetContext &ctx) -> SectionBuilder::WidgetToAdd {
 		return {
 			.widget = object_ptr<Ui::FlatLabel>(
 				ctx.container,
 				rpl::single(
-					u"AyuGram Desktop v"_q
-						+ QString::fromLatin1(AppVersionStr)),
+					u"Дополнительные настройки"_q),
 				st::boxTitle),
 			.align = style::al_top,
 		};
@@ -90,7 +62,10 @@ void BuildVersionInfo(SectionBuilder &builder) {
 		return {
 			.widget = object_ptr<Ui::FlatLabel>(
 				ctx.container,
-				tr::ayu_SettingsDescription(),
+				rpl::single(u"Функции AyuGram "_q
+					+ QString::fromLatin1(AppVersionStr)
+					+ u", на котором построен Nexgram. То, что нарушало "
+						"правила Telegram, убрано."_q),
 				st::centeredBoxLabel),
 			.align = style::al_top,
 		};
@@ -107,19 +82,6 @@ void BuildCategories(SectionBuilder &builder) {
 
 	builder.addSubsectionTitle(tr::ayu_CategoriesHeader());
 
-	builder.addSectionButton({
-		.title = rpl::single(u"AyuGram"_q),
-		.targetSection = AyuGhost::Id(),
-		.icon = { &st::menuIconGroupReactions },
-	});
-	// [Nexgram] Всё своё — в отдельном разделе: Discord, оформление,
-	// синхронизация, плагины, обновления.
-	builder.addSectionButton({
-		.title = rpl::single(u"Nexgram"_q),
-		.targetSection = NexgramSettingsId(),
-		.icon = { &st::menuIconPalette },
-		.keywords = { u"discord"_q, u"оформление"_q, u"плагины"_q },
-	});
 	builder.addSectionButton({
 		.title = tr::ayu_CategoryFilters(),
 		.targetSection = AyuFilters::Id(),
@@ -204,11 +166,10 @@ void BuildLinks(SectionBuilder &builder) {
 
 const auto kMeta = BuildHelper({
 	.id = AyuMain::Id(),
-	.parentId = MainId(),
+	.parentId = NexgramSettings::Id(),
 	.title = &tr::ayu_AyuPreferences,
 	.icon = &st::menuIconPremium,
 }, [](SectionBuilder &builder) {
-	BuildLogo(builder);
 	builder.addSkip();
 	BuildVersionInfo(builder);
 	BuildCategories(builder);

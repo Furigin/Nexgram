@@ -127,26 +127,6 @@ void Tray::rebuildMenu() {
 
 	const auto &settings = AyuSettings::getInstance();
 
-	if (settings.showGhostToggleInTray()) {
-		auto ghostActiveChanges = settings.useGlobalGhostModeValue(
-		) | rpl::map([](bool) {
-			return AyuSettings::ghost().ghostModeActiveValue();
-		}) | rpl::flatten_latest();
-
-		auto turnGhostModeText = rpl::combine(
-			_textUpdates.events_starting_with({}),
-			std::move(ghostActiveChanges)
-		) | rpl::map([=](auto, bool active) {
-			return active
-				? tr::ayu_DisableGhostModeTray(tr::now)
-				: tr::ayu_EnableGhostModeTray(tr::now);
-		});
-		_tray.addAction(std::move(turnGhostModeText), [] {
-			auto &ghost = AyuSettings::ghost();
-			ghost.setGhostModeEnabled(!ghost.isGhostModeActive());
-		});
-	}
-
 	if (settings.showStreamerToggleInTray()) {
 		auto turnStreamerModeText = rpl::combine(
 			_textUpdates.events_starting_with({}),

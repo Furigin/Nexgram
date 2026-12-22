@@ -1,6 +1,7 @@
 // Nexgram: интерфейс кастомизации профилей. См. nexgram_profile_ui.h.
 #include "nexgram/nexgram_profile_ui.h"
 
+#include "nexgram/nexgram_card.h"
 #include "nexgram/nexgram_profiles.h"
 #include "discord/discord_backend.h"
 #include "api/api_peer_colors.h"
@@ -124,6 +125,13 @@ public:
 	[[nodiscard]] int selected() const {
 		return _selected;
 	}
+	void setSelected(int index) {
+		_selected = index;
+		update();
+	}
+	[[nodiscard]] rpl::producer<> changes() const {
+		return _changes.events();
+	}
 
 protected:
 	int resizeGetHeight(int newWidth) override {
@@ -171,8 +179,8 @@ protected:
 		for (auto i = 0; i != int(_indices.size()); ++i) {
 			if (circle(i).marginsAdded(QMargins(4, 4, 4, 4)).contains(
 					e->pos())) {
-				_selected = _indices[i];
-				update();
+				setSelected(_indices[i]);
+				_changes.fire({});
 				return;
 			}
 		}
@@ -202,7 +210,67 @@ private:
 
 	std::vector<int> _indices;
 	Fn<std::vector<QColor>(int)> _colorsFor;
+	rpl::event_stream<> _changes;
 	int _selected = -1;
+
+};
+
+// Готовые стили: плитки по три в ряд, рисунок — как будет в профиле.
+class PresetPicker final : public Ui::RpWidget {
+public:
+	explicit PresetPicker(QWidget *parent) : RpWidget(parent) {
+		setCursor(style::cur_pointer);
+		for (const auto &preset : Presets()) {
+			_covers.push_back(RenderPreset(preset, QSize(320, 160)));
+		}
+	}
+
+	[[nodiscard]] rpl::producer<int> chosen() const {
+		return _chosen.events();
+	}
+
+private:
+	[[nodiscard]] QRect tile(int i) const {
+		const auto skip = style::ConvertScale(8);
+		const auto w = (width() - 2 * skip) / 3;
+		const auto h = style::ConvertScale(58);
+		return QRect((i % 3) * (w + skip), (i / 3) * (h + skip), w, h);
+	}
+	int resizeGetHeight(int newWidth) override {
+		const auto rows = (int(_covers.size()) + 2) / 3;
+		return rows * style::ConvertScale(66) - style::ConvertScale(8);
+	}
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		for (auto i = 0; i != int(_covers.size()); ++i) {
+			const auto rect = tile(i);
+			auto path = QPainterPath();
+			path.addRoundedRect(rect, st::boxRadius, st::boxRadius);
+			p.save();
+			p.setClipPath(path);
+			const auto size = _covers[i].size().scaled(
+				rect.size(),
+				Qt::KeepAspectRatioByExpanding);
+			p.drawImage(QRect(rect.topLeft(), size), _covers[i]);
+			p.fillRect(rect, QColor(0, 0, 0, 60));
+			p.setPen(Qt::white);
+			p.setFont(st::semiboldFont);
+			p.drawText(rect, Qt::AlignCenter, Presets()[i].title);
+			p.restore();
+		}
+	}
+	void mousePressEvent(QMouseEvent *e) override {
+		for (auto i = 0; i != int(_covers.size()); ++i) {
+			if (tile(i).contains(e->pos())) {
+				_chosen.fire_copy(i);
+				return;
+			}
+		}
+	}
+
+	std::vector<QImage> _covers;
+	rpl::event_stream<int> _chosen;
 
 };
 
@@ -507,103 +575,202 @@ void StyleBox(
 	const auto userId = peerToUser(user->id);
 	const auto self = (userId == user->session().userId());
 	struct State {
-		ProfileStyle style;
+		ProfileStyle style; // то, что не хранится в полях ввода
 		Info::Profile::EmojiStatusPanel panel;
-		rpl::variable<QString> statusLabel;
-		rpl::variable<QString> avatarLabel;
+		Card card;
+		rpl::variable<QString> avatar;
+		rpl::variable<QString> gif;
+		rpl::variable<QString> cover;
+		rpl::variable<QString> gifts;
+		Fn<void()> refresh; // перерисовать превью
 	};
 	const auto state = box->lifetime().make_state<State>();
 	state->style = self ? profiles->own() : profiles->local(userId);
 
 	box->setTitle(rpl::single(self
-		? u"Моё оформление"_q
+		? u"Мой профиль"_q
 		: (u"Оформление: "_q + user->name())));
 	box->setWidth(st::boxWideWidth);
-	box->addRow(object_ptr<Ui::FlatLabel>(
-		box,
-		rpl::single(self
-			? u"Это видят все пользователи Nexgram (если настроена "
-				"синхронизация) и ты сам. Серверы Telegram ничего не получают."_q
-			: u"Это видишь только ты, у себя в Nexgram."_q),
-		st::boxDividerLabel));
 
-	const auto field = [&](const QString &placeholder, const QString &value) {
+	// Превью закреплено сверху и меняется на ходу.
+	const auto preview = box->setPinnedToTopContent(
+		object_ptr<Ui::RpWidget>(box));
+	preview->resize(st::boxWideWidth, style::ConvertScale(140));
+	preview->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(preview);
+		PaintCard(
+			p,
+			preview->rect().marginsRemoved({
+				st::boxRowPadding.left(),
+				0,
+				st::boxRowPadding.right(),
+				style::ConvertScale(8),
+			}),
+			state->card);
+	}, preview->lifetime());
+
+	const auto title = [&](const QString &text) {
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				rpl::single(text),
+				st::defaultSubsectionTitle),
+			st::boxRowPadding + style::margins(
+				0,
+				style::ConvertScale(18),
+				0,
+				style::ConvertScale(6)));
+	};
+	const auto hint = [&](const QString &text) {
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			rpl::single(text),
+			st::boxDividerLabel));
+	};
+	const auto field = [&](
+			const QString &placeholder,
+			const QString &value,
+			bool multiline = false) {
 		return box->addRow(object_ptr<Ui::InputField>(
 			box,
 			st::defaultInputField,
+			(multiline
+				? Ui::InputField::Mode::MultiLine
+				: Ui::InputField::Mode::SingleLine),
 			rpl::single(placeholder),
 			value));
 	};
-	const auto multi = [&](const QString &placeholder, const QString &value) {
-		return box->addRow(object_ptr<Ui::InputField>(
-			box,
-			st::defaultInputField,
-			Ui::InputField::Mode::MultiLine,
-			rpl::single(placeholder),
-			value));
+	// Кнопка «Название … состояние» на всю ширину.
+	const auto button = [&](
+			const QString &text,
+			rpl::producer<QString> label,
+			Fn<void()> callback) {
+		const auto result = box->addRow(
+			object_ptr<Ui::SettingsButton>(
+				box,
+				std::move(label) | rpl::map([=](const QString &value) {
+					return value.isEmpty() ? text : (text + u": "_q + value);
+				}),
+				st::settingsButtonNoIcon),
+			style::margins());
+		result->setClickedCallback(std::move(callback));
+		return result;
 	};
+	const auto pickImage = [=](const QString &title, Fn<void(QImage)> done) {
+		FileDialog::GetOpenPath(
+			box.get(),
+			title,
+			FileDialog::ImagesFilter(),
+			crl::guard(box, [=](FileDialog::OpenResult &&result) {
+				const auto image = !result.remoteContent.isEmpty()
+					? QImage::fromData(result.remoteContent)
+					: !result.paths.isEmpty()
+					? QImage(result.paths.front())
+					: QImage();
+				if (image.isNull()) {
+					box->showToast(u"Не получилось открыть картинку."_q);
+				} else {
+					done(image);
+				}
+			}));
+	};
+	const auto chosen = [](bool has) {
+		return has ? u"выбрана"_q : u"нет"_q;
+	};
+	const auto updateLabels = [=] {
+		const auto &style = state->style;
+		state->avatar = chosen(!style.avatar.isEmpty());
+		state->cover = chosen(!style.cover.isEmpty());
+		state->gif = style.avatarGif.isEmpty()
+			? u"нет"_q
+			: u"%1 КБ"_q.arg(style.avatarGif.size() / 1024);
+		state->gifts = style.gifts.empty()
+			? u"нет"_q
+			: QString::number(style.gifts.size());
+	};
+	updateLabels();
+
+	box->addSkip(style::ConvertScale(12));
+	hint(self
+		? u"Так тебя видят друзья с Nexgram, если включено «Показать "
+			"друзьям». Остальные и серверы Telegram ничего не заметят."_q
+		: u"Это видишь только ты."_q);
+
+	// --- Готовые стили ------------------------------------------------------
+	title(u"Готовые стили"_q);
+	const auto presets = box->addRow(object_ptr<PresetPicker>(box));
+
+	// --- Имя -----------------------------------------------------------------
+	title(u"Имя и о себе"_q);
 	const auto name = field(u"Имя (пусто — настоящее)"_q, state->style.name);
 	const auto suffix = field(
-		u"Символы после имени, например ⚡ ★ 👑"_q,
+		u"Символы после имени: ⚡ ★ 👑"_q,
 		state->style.suffix);
+	const auto about = field(u"О себе"_q, state->style.about, true);
+	const auto note = self
+		? nullptr
+		: field(
+			u"Заметка о человеке (видишь только ты)"_q,
+			profiles->note(userId),
+			true);
 
-	// Эмодзи-статус и узоры — через родную панель Telegram, в режиме,
-	// где выбор не отправляется на сервер.
-	const auto pickEmoji = [=](
-			not_null<QWidget*> anchor,
-			Fn<void(DocumentId)> done) {
-		state->panel.someCustomChosen(
-		) | rpl::take(1) | rpl::on_next([=](
-				Info::Profile::EmojiStatusPanel::CustomChosen chosen) {
-			done(chosen.id.documentId);
-		}, box->lifetime());
-		state->panel.show({
-			.controller = controller,
-			.button = anchor,
-			.backgroundEmojiMode = true,
-		});
-	};
-	const auto emojiLabel = [](DocumentId id) {
-		return id ? u"выбран"_q : u"нет"_q;
-	};
-	state->statusLabel = emojiLabel(state->style.emojiStatus);
-	const auto statusButton = box->addRow(object_ptr<Ui::SettingsButton>(
-		box,
-		state->statusLabel.value() | rpl::map([](const QString &v) {
-			return u"Эмодзи-статус: "_q + v;
-		}),
-		st::settingsButtonNoIcon));
-	statusButton->setClickedCallback([=] {
-		pickEmoji(statusButton, [=](DocumentId id) {
-			state->style.emojiStatus = id;
-			state->statusLabel = emojiLabel(id);
+	// --- Картинки --------------------------------------------------------------
+	title(u"Картинки"_q);
+	button(u"Аватарка"_q, state->avatar.value(), [=] {
+		pickImage(u"Картинка для аватарки"_q, [=](QImage image) {
+			state->style.avatar = PrepareAvatar(image);
+			updateLabels();
+			state->refresh();
 		});
 	});
-	const auto bgButton = box->addRow(object_ptr<Ui::SettingsButton>(
-		box,
-		rpl::single(u"Узор в цвете имени: выбрать"_q),
-		st::settingsButtonNoIcon));
-	bgButton->setClickedCallback([=] {
-		pickEmoji(bgButton, [=](DocumentId id) {
-			state->style.backgroundEmoji = id;
+	// GIF крутится в шапке профиля, первый кадр — обычная аватарка.
+	button(u"Анимированная аватарка (GIF)"_q, state->gif.value(), [=] {
+		FileDialog::GetOpenPath(
+			box.get(),
+			u"GIF для аватарки"_q,
+			u"GIF (*.gif)"_q,
+			crl::guard(box, [=](FileDialog::OpenResult &&result) {
+				constexpr auto kLimit = 800 * 1024;
+				auto bytes = result.remoteContent;
+				if (bytes.isEmpty() && !result.paths.isEmpty()) {
+					auto file = QFile(result.paths.front());
+					if (file.open(QIODevice::ReadOnly)) {
+						bytes = file.read(kLimit + 1);
+					}
+				}
+				const auto first = QImage::fromData(bytes, "GIF");
+				if (bytes.size() > kLimit) {
+					box->showToast(u"GIF больше 800 КБ. Сожми его, "
+						"например на ezgif.com, и выбери снова."_q);
+				} else if (first.isNull()) {
+					box->showToast(u"Это не GIF."_q);
+				} else {
+					state->style.avatarGif = bytes;
+					state->style.avatar = PrepareAvatar(first);
+					updateLabels();
+					state->refresh();
+				}
+			}));
+	});
+	button(u"Обложка профиля"_q, state->cover.value(), [=] {
+		pickImage(u"Картинка для обложки"_q, [=](QImage image) {
+			state->style.cover = PrepareCover(image);
+			updateLabels();
+			state->refresh();
 		});
 	});
-	const auto profileBgButton = box->addRow(object_ptr<Ui::SettingsButton>(
-		box,
-		rpl::single(u"Узор фона профиля: выбрать"_q),
-		st::settingsButtonNoIcon));
-	profileBgButton->setClickedCallback([=] {
-		pickEmoji(profileBgButton, [=](DocumentId id) {
-			state->style.profileBackgroundEmoji = id;
-		});
+	button(u"Убрать все картинки"_q, rpl::single(QString()), [=] {
+		state->style.avatar = QByteArray();
+		state->style.avatarGif = QByteArray();
+		state->style.cover = QByteArray();
+		updateLabels();
+		state->refresh();
 	});
 
+	// --- Цвета и узоры -----------------------------------------------------------
 	// Цвет имени: 7 простых + 7 двухцветных + 7 трёхцветных (0..20).
+	title(u"Цвет имени"_q);
 	const auto chatStyle = controller->chatStyle();
-	box->addRow(object_ptr<Ui::FlatLabel>(
-		box,
-		rpl::single(u"Цвет имени"_q),
-		st::defaultFlatLabel));
 	auto nameIndices = std::vector<int>();
 	for (auto i = 0; i != 21; ++i) {
 		nameIndices.push_back(i);
@@ -621,11 +788,7 @@ void StyleBox(
 		},
 		state->style.color));
 
-	// Цвет профиля — палитры, которые прислал сервер Telegram.
-	box->addRow(object_ptr<Ui::FlatLabel>(
-		box,
-		rpl::single(u"Цвет профиля"_q),
-		st::defaultFlatLabel));
+	title(u"Цвет профиля (если нет обложки)"_q);
 	const auto peerColors = &user->session().api().peerColors();
 	auto profileIndices = std::vector<int>();
 	for (const auto index : peerColors->profileColorIndices()) {
@@ -639,159 +802,50 @@ void StyleBox(
 			return set ? set->palette : std::vector<QColor>();
 		},
 		state->style.profileColor));
-	const auto premium = box->addRow(object_ptr<Ui::Checkbox>(
-		box,
-		u"Значок Premium (только отображение)"_q,
-		state->style.premium,
-		st::defaultBoxCheckbox));
-	const auto about = multi(u"О себе"_q, state->style.about);
 
-	// Подарки в витрине профиля.
-	const auto giftsLabel = box->lifetime().make_state<rpl::variable<QString>>(
-		u"Подарки в витрине: %1"_q.arg(state->style.gifts.size()));
-	const auto giftsButton = box->addRow(object_ptr<Ui::SettingsButton>(
-		box,
-		giftsLabel->value(),
-		st::settingsButtonNoIcon));
-	giftsButton->setClickedCallback([=] {
+	// Эмодзи выбираются через родную панель Telegram, в режиме, где выбор
+	// не отправляется на сервер.
+	title(u"Эмодзи и узоры"_q);
+	const auto emoji = [&](const QString &text, DocumentId ProfileStyle::*id) {
+		const auto label = box->lifetime().make_state<
+			rpl::variable<QString>
+		>(state->style.*id ? u"выбран"_q : u"нет"_q);
+		const auto anchor = std::make_shared<Ui::SettingsButton*>(nullptr);
+		*anchor = button(text, label->value(), [=] {
+			state->panel.someCustomChosen(
+			) | rpl::take(1) | rpl::on_next([=](
+					Info::Profile::EmojiStatusPanel::CustomChosen chosen) {
+				state->style.*id = chosen.id.documentId;
+				*label = chosen.id.documentId ? u"выбран"_q : u"нет"_q;
+			}, box->lifetime());
+			state->panel.show({
+				.controller = controller,
+				.button = *anchor,
+				.backgroundEmojiMode = true,
+			});
+		});
+	};
+	emoji(u"Эмодзи-статус"_q, &ProfileStyle::emojiStatus);
+	emoji(u"Узор в цвете имени"_q, &ProfileStyle::backgroundEmoji);
+	emoji(u"Узор на фоне профиля"_q, &ProfileStyle::profileBackgroundEmoji);
+	button(u"Подарки в витрине"_q, state->gifts.value(), [=] {
 		controller->show(Box(
 			GiftsBox,
 			controller,
 			state->style.gifts,
 			crl::guard(box, [=](std::vector<uint64> gifts) {
 				state->style.gifts = std::move(gifts);
-				*giftsLabel = u"Подарки в витрине: %1"_q.arg(
-					state->style.gifts.size());
+				updateLabels();
 			})));
 	});
 
-	// Своё: показывать, что слушаешь. Чужое: заметка только для тебя.
-	const auto nowPlaying = self
-		? box->addRow(object_ptr<Ui::Checkbox>(
-			box,
-			u"Показывать, что я слушаю (Яндекс Музыка, Spotify и др.) "
-				"— в профиле Nexgram и в статусе Discord"_q,
-			profiles->showNowPlaying(),
-			st::defaultBoxCheckbox))
-		: nullptr;
-	const auto note = self
-		? nullptr
-		: multi(
-			u"Заметка о пользователе (видишь только ты)"_q,
-			profiles->note(userId));
-
-	// Аватарка из файла.
-	const auto avatarText = [](const QByteArray &avatar) {
-		return avatar.isEmpty() ? u"своя аватарка: нет"_q : u"своя аватарка: выбрана"_q;
-	};
-	state->avatarLabel = avatarText(state->style.avatar);
-	const auto avatarButton = box->addRow(object_ptr<Ui::SettingsButton>(
-		box,
-		state->avatarLabel.value(),
-		st::settingsButtonNoIcon));
-	avatarButton->setClickedCallback([=] {
-		FileDialog::GetOpenPath(
-			box.get(),
-			u"Картинка для аватарки"_q,
-			FileDialog::ImagesFilter(),
-			[=](FileDialog::OpenResult &&result) {
-				const auto image = !result.remoteContent.isEmpty()
-					? QImage::fromData(result.remoteContent)
-					: !result.paths.isEmpty()
-					? QImage(result.paths.front())
-					: QImage();
-				state->style.avatar = PrepareAvatar(image);
-				state->avatarLabel = avatarText(state->style.avatar);
-			});
-	});
-
-	// Обложка шапки профиля (вместо цветного фона).
-	const auto coverText = [](const QByteArray &cover) {
-		return cover.isEmpty()
-			? u"Обложка профиля: нет (нажми, чтобы выбрать картинку)"_q
-			: u"Обложка профиля: выбрана (нажми, чтобы сменить)"_q;
-	};
-	const auto coverLabel = box->lifetime().make_state<rpl::variable<QString>>(
-		coverText(state->style.cover));
-	const auto coverButton = box->addRow(object_ptr<Ui::SettingsButton>(
-		box,
-		coverLabel->value(),
-		st::settingsButtonNoIcon));
-	coverButton->setClickedCallback([=] {
-		FileDialog::GetOpenPath(
-			box.get(),
-			u"Картинка для обложки"_q,
-			FileDialog::ImagesFilter(),
-			[=](FileDialog::OpenResult &&result) {
-				const auto image = !result.remoteContent.isEmpty()
-					? QImage::fromData(result.remoteContent)
-					: !result.paths.isEmpty()
-					? QImage(result.paths.front())
-					: QImage();
-				state->style.cover = PrepareCover(image);
-				*coverLabel = coverText(state->style.cover);
-			});
-	});
-
-	// Анимированная аватарка: GIF до 800 КБ (крутится в шапке профиля,
-	// первый кадр — обычная аватарка в списках).
-	const auto gifText = [](const QByteArray &gif) {
-		return gif.isEmpty()
-			? u"GIF-аватарка: нет (нажми, чтобы выбрать .gif до 800 КБ)"_q
-			: u"GIF-аватарка: выбрана (%1 КБ)"_q.arg(gif.size() / 1024);
-	};
-	const auto gifLabel = box->lifetime().make_state<rpl::variable<QString>>(
-		gifText(state->style.avatarGif));
-	const auto gifButton = box->addRow(object_ptr<Ui::SettingsButton>(
-		box,
-		gifLabel->value(),
-		st::settingsButtonNoIcon));
-	gifButton->setClickedCallback([=] {
-		FileDialog::GetOpenPath(
-			box.get(),
-			u"GIF для аватарки"_q,
-			u"GIF (*.gif)"_q,
-			[=](FileDialog::OpenResult &&result) {
-				auto bytes = result.remoteContent;
-				if (bytes.isEmpty() && !result.paths.isEmpty()) {
-					auto file = QFile(result.paths.front());
-					if (file.open(QIODevice::ReadOnly)) {
-						bytes = file.read(800 * 1024 + 1);
-					}
-				}
-				if (bytes.size() > 800 * 1024) {
-					box->showToast(u"GIF больше 800 КБ — сожми его "
-						"(например, ezgif.com) и выбери снова."_q);
-					return;
-				}
-				const auto first = QImage::fromData(bytes, "GIF");
-				if (first.isNull()) {
-					box->showToast(u"Это не GIF."_q);
-					return;
-				}
-				state->style.avatarGif = bytes;
-				if (state->style.avatar.isEmpty()) {
-					state->style.avatar = PrepareAvatar(first);
-					state->avatarLabel = u"своя аватарка: первый кадр GIF"_q;
-				}
-				*gifLabel = gifText(bytes);
-			});
-	});
-	const auto clearMedia = box->addRow(object_ptr<Ui::SettingsButton>(
-		box,
-		rpl::single(u"Убрать обложку и GIF"_q),
-		st::settingsButtonNoIcon));
-	clearMedia->setClickedCallback([=] {
-		state->style.cover = QByteArray();
-		state->style.avatarGif = QByteArray();
-		*coverLabel = coverText({});
-		*gifLabel = gifText({});
-	});
-
-	const auto card = multi(
-		u"HTML-карточка профиля (HTML и CSS; без скриптов; картинки только "
-			"data:image/...)"_q,
-		state->style.cardHtml);
+	const auto card = [&] {
+		title(u"Для продвинутых"_q);
+		return field(
+			u"HTML-карточка: HTML и CSS, картинки только data:image"_q,
+			state->style.cardHtml,
+			true);
+	}();
 
 	const auto collect = [=] {
 		auto style = state->style;
@@ -799,11 +853,78 @@ void StyleBox(
 		style.suffix = suffix->getLastText().trimmed();
 		style.color = color->selected();
 		style.profileColor = profileColor->selected();
-		style.premium = premium->checked();
 		style.about = about->getLastText().trimmed();
 		style.cardHtml = card->getLastText().trimmed();
 		return style;
 	};
+	const auto fill = [=](ProfileStyle style) {
+		name->setText(style.name);
+		suffix->setText(style.suffix);
+		about->setText(style.about);
+		card->setText(style.cardHtml);
+		color->setSelected(style.color);
+		profileColor->setSelected(style.profileColor);
+		state->style = std::move(style);
+		updateLabels();
+		state->refresh();
+	};
+	button(u"Сохранить стиль в файл"_q, rpl::single(QString()), [=] {
+		FileDialog::GetWritePath(
+			box.get(),
+			u"Сохранить оформление"_q,
+			u"Оформление Nexgram (*.nexstyle)"_q,
+			u"profile.nexstyle"_q,
+			crl::guard(box, [=](const QString &path) {
+				auto file = QFile(path);
+				if (file.open(QIODevice::WriteOnly)) {
+					file.write(QJsonDocument(collect().toJson()).toJson());
+				}
+			}));
+	});
+	button(u"Загрузить стиль из файла"_q, rpl::single(QString()), [=] {
+		FileDialog::GetOpenPath(
+			box.get(),
+			u"Открыть оформление"_q,
+			u"Оформление Nexgram (*.nexstyle);;Все файлы (*.*)"_q,
+			crl::guard(box, [=](FileDialog::OpenResult &&result) {
+				auto bytes = result.remoteContent;
+				if (bytes.isEmpty() && !result.paths.isEmpty()) {
+					auto file = QFile(result.paths.front());
+					if (file.open(QIODevice::ReadOnly)) {
+						// Обложка и GIF в base64 — это до пары мегабайт.
+						bytes = file.read(4 * 1024 * 1024);
+					}
+				}
+				const auto json = QJsonDocument::fromJson(bytes).object();
+				if (json.isEmpty()) {
+					box->showToast(u"В файле нет оформления Nexgram."_q);
+				} else {
+					fill(ProfileStyle::FromJson(json));
+				}
+			}));
+	});
+
+	state->refresh = [=] {
+		state->card = MakeCard(user, collect());
+		preview->update();
+	};
+	state->refresh();
+	rpl::merge(
+		name->changes() | rpl::to_empty,
+		suffix->changes() | rpl::to_empty,
+		about->changes() | rpl::to_empty,
+		color->changes(),
+		profileColor->changes()
+	) | rpl::on_next([=] { state->refresh(); }, box->lifetime());
+	presets->chosen() | rpl::on_next([=](int index) {
+		const auto &preset = Presets()[index];
+		auto style = collect();
+		style.cover = PrepareCover(RenderPreset(preset, QSize(1280, 480)));
+		style.suffix = preset.suffix;
+		style.color = preset.nameColor;
+		fill(std::move(style));
+	}, box->lifetime());
+
 	const auto apply = [=](ProfileStyle style) {
 		if (self) {
 			profiles->setOwn(std::move(style));
@@ -811,55 +932,35 @@ void StyleBox(
 			profiles->setLocal(userId, std::move(style));
 		}
 	};
-
 	box->addButton(rpl::single(u"Сохранить"_q), [=] {
 		apply(collect());
-		if (nowPlaying) {
-			profiles->setShowNowPlaying(nowPlaying->checked());
-		}
 		if (note) {
 			profiles->setNote(userId, note->getLastText());
 		}
 		box->closeBox();
 	});
 	box->addButton(rpl::single(u"Отмена"_q), [=] { box->closeBox(); });
-	box->addLeftButton(rpl::single(u"Сбросить"_q), [=] {
-		apply(ProfileStyle());
-		box->closeBox();
+	box->addLeftButton(rpl::single(u"Очистить всё"_q), [=] {
+		fill(ProfileStyle());
 	});
-	box->addLeftButton(rpl::single(u"Экспорт"_q), [=] {
-		FileDialog::GetWritePath(
-			box.get(),
-			u"Сохранить оформление"_q,
-			u"Оформление Nexgram (*.nexstyle)"_q,
-			u"profile.nexstyle"_q,
-			[=](const QString &path) {
-				auto file = QFile(path);
-				if (file.open(QIODevice::WriteOnly)) {
-					file.write(QJsonDocument(collect().toJson()).toJson());
-				}
-			});
-	});
-	box->addLeftButton(rpl::single(u"Импорт"_q), [=] {
-		FileDialog::GetOpenPath(
-			box.get(),
-			u"Открыть оформление"_q,
-			u"Оформление Nexgram (*.nexstyle);;Все файлы (*.*)"_q,
-			[=](FileDialog::OpenResult &&result) {
-				auto bytes = result.remoteContent;
-				if (bytes.isEmpty() && !result.paths.isEmpty()) {
-					auto file = QFile(result.paths.front());
-					if (file.open(QIODevice::ReadOnly)) {
-						bytes = file.read(1024 * 1024);
-					}
-				}
-				const auto json = QJsonDocument::fromJson(bytes).object();
-				if (!json.isEmpty()) {
-					apply(ProfileStyle::FromJson(json));
-					box->closeBox();
-				}
-			});
-	});
+}
+
+rpl::producer<bool> SyncConnectedValue() {
+	static auto Connected = rpl::variable<bool>(false);
+	static auto Lifetime = rpl::lifetime();
+	auto &backend = Discord::Backend::Instance();
+	if (static auto Subscribed = false; !Subscribed) {
+		Subscribed = true;
+		backend.messages(
+		) | rpl::filter([](const QJsonObject &message) {
+			return message.value(u"type"_q).toString() == u"nex_sync_state"_q;
+		}) | rpl::on_next([](const QJsonObject &message) {
+			Connected = (message.value(u"state"_q).toString()
+				== u"logged_in"_q);
+		}, Lifetime);
+	}
+	backend.send(QJsonObject{ { u"type"_q, u"nex_sync_status"_q } });
+	return Connected.value();
 }
 
 void SyncBox(not_null<Ui::GenericBox*> box) {
@@ -869,18 +970,21 @@ void SyncBox(not_null<Ui::GenericBox*> box) {
 	const auto state = box->lifetime().make_state<State>();
 	auto &backend = Discord::Backend::Instance();
 
-	box->setTitle(rpl::single(u"Синхронизация оформления"_q));
+	box->setTitle(rpl::single(u"Показать друзьям"_q));
+	box->setWidth(st::boxWideWidth);
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
-		rpl::single(u"Сервер Nexgram хранит только оформления профилей "
-			"(«у пользователя X такое оформление»). Чтобы никто не мог "
-			"подменить твоё, вход подтверждается через бота сервера: "
-			"он узнаёт только твой Telegram ID."_q),
+		rpl::single(u"Друзья с Nexgram увидят твои обложку, стиль и музыку.\n\n"
+			"1. Нажми «Подключить» — откроется чат с ботом Nexgram.\n"
+			"2. Нажми в нём Start, потом «Да, это я».\n\n"
+			"Сервер узнаёт твой Telegram ID и хранит только оформление. "
+			"Чтобы показать тебе чужое, Nexgram отправляет ему ID людей из "
+			"списка чатов; сервер их не записывает."_q),
 		st::boxDividerLabel));
 	const auto server = box->addRow(object_ptr<Ui::InputField>(
 		box,
 		st::defaultInputField,
-		rpl::single(u"Адрес сервера, например https://nexgram-sync.xxx.workers.dev"_q),
+		rpl::single(u"Адрес сервера (менять не нужно)"_q),
 		QString()));
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
@@ -901,7 +1005,7 @@ void SyncBox(not_null<Ui::GenericBox*> box) {
 					+ message.value(u"user_id"_q).toString()
 					+ u")."_q)
 				: (s == u"waiting"_q)
-				? u"Нажми «Start» в открывшемся чате с ботом…"_q
+				? u"Нажми Start в чате с ботом, потом «Да, это я»…"_q
 				: (s == u"no_server"_q)
 				? u"Укажи адрес сервера."_q
 				: (s == u"error"_q)
@@ -922,7 +1026,7 @@ void SyncBox(not_null<Ui::GenericBox*> box) {
 		state->status = u"Связываюсь с сервером…"_q;
 	});
 	box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
-	box->addLeftButton(rpl::single(u"Отключить"_q), [=] {
+	box->addLeftButton(rpl::single(u"Выйти"_q), [=] {
 		Discord::Backend::Instance().send(QJsonObject{
 			{ u"type"_q, u"nex_sync_logout"_q },
 		});

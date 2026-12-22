@@ -2,6 +2,7 @@
 #include "discord/discord_backend.h"
 
 #include "discord/discord_chats.h"
+#include "nexgram/nexgram_dev.h"
 #include "nexgram/nexgram_profiles.h"
 #include "nexgram/nexgram_updater.h"
 #include "discord/discord_guard.h"
@@ -262,6 +263,7 @@ void Start() {
 	AttachToSessions();
 	Nexgram::AttachToSessions(); // кастомизация профилей
 	Nexgram::ScheduleAutoCheck(); // обновления с GitHub
+	Nexgram::ScheduleUiShots(); // только для отладки
 }
 
 } // namespace Discord

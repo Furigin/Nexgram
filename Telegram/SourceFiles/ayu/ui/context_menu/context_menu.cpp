@@ -919,6 +919,8 @@ void AddRepeatMessageAction(
 		|| item->isService()
 		|| item->isLocal()
 		|| !item->allowsForward()
+		|| item->forbidsForward() // [Nexgram]
+		|| !item->history()->peer->allowsForwarding()
 		|| item->id <= 0) {
 		return;
 	}

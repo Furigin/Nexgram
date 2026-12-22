@@ -183,22 +183,6 @@ void BuildMarks(
 
 	builder.scope([&] {
 		builder.addButton({
-			.id = u"ayu/deletedMark"_q,
-			.title = tr::ayu_DeletedMarkText(),
-			.st = &st::settingsButtonNoIcon,
-			.label = AyuSettings::getInstance().deletedMarkValue(),
-			.onClick = [=] {
-				controller->show(Box<EditMarkBox>(
-					tr::ayu_DeletedMarkText(),
-					settings->deletedMark(),
-					u"🧹"_q,
-					[=](const QString &value) {
-						AyuSettings::getInstance().setDeletedMark(value);
-					}));
-			},
-		});
-
-		builder.addButton({
 			.id = u"ayu/editedMark"_q,
 			.title = tr::ayu_EditedMarkText(),
 			.st = &st::settingsButtonNoIcon,
@@ -243,17 +227,6 @@ void BuildMarks(
 		.getter = &AyuSettings::simpleQuotesAndReplies,
 		.setter = &AyuSettings::setSimpleQuotesAndReplies,
 	});
-
-	const auto semiTransparent = ayu.addSettingToggle({
-		.id = u"ayu/semiTransparentDeletedMessages"_q,
-		.altIds = { u"ayu/translucentDeletedMessages"_q },
-		.title = tr::ayu_SemiTransparentDeletedMessages(),
-		.getter = &AyuSettings::semiTransparentDeletedMessages,
-		.setter = &AyuSettings::setSemiTransparentDeletedMessages,
-	});
-	if (semiTransparent) {
-		ayu.addBetaBadge(semiTransparent);
-	}
 
 	ayu.addSectionDivider();
 }

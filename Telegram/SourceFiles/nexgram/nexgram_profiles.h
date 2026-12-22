@@ -43,7 +43,6 @@ struct ProfileStyle {
 	DocumentId profileBackgroundEmoji = 0; // узор фона профиля
 	int color = -1;                        // цвет имени (0..20), -1 — не менять
 	int profileColor = -1;                 // цвет профиля (0..15)
-	bool premium = false;                  // значок Premium
 	QByteArray avatar;                     // PNG, до ~200 КБ
 	std::vector<uint64> gifts;             // ID подарков в витрине (до 30)
 	QByteArray cover;                      // обложка шапки профиля (JPEG)
@@ -63,6 +62,9 @@ public:
 
 	// Итоговое оформление пользователя (с учётом приоритета).
 	[[nodiscard]] std::optional<ProfileStyle> style(UserId id) const;
+
+	// Имя без нашего оформления.
+	[[nodiscard]] QString originalName(not_null<UserData*> user) const;
 
 	[[nodiscard]] ProfileStyle local(UserId id) const;
 	void setLocal(UserId id, ProfileStyle style);

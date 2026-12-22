@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "intro/intro_phone.h"
+#include "nexgram/nexgram_api.h" // [Nexgram]
 
 #include "boxes/abstract_box.h"
 #include "boxes/phone_banned_box.h"
@@ -206,8 +207,8 @@ void PhoneWidget::submit() {
 	api().instance().setUserPhone(_sentPhone);
 	_sentRequest = api().request(MTPauth_SendCode(
 		MTP_string(_sentPhone),
-		MTP_int(ApiId),
-		MTP_string(ApiHash),
+		MTP_int(Nexgram::ApiId()),
+		MTP_string(Nexgram::ApiHash()),
 		MTP_codeSettings(
 			MTP_flags(0),
 			MTPVector<MTPbytes>(),

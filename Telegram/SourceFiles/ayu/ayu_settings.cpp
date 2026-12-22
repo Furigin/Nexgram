@@ -104,34 +104,24 @@ GhostModeAccountSettings::GhostModeAccountSettings() {
 	}, lifetime);
 }
 
-void GhostModeAccountSettings::setSendReadMessages(bool val) {
-	if (_sendReadMessages.current() == val) return;
-	_sendReadMessages = val;
-	AyuSettings::save();
+void GhostModeAccountSettings::setSendReadMessages(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
-void GhostModeAccountSettings::setSendReadStories(bool val) {
-	if (_sendReadStories.current() == val) return;
-	_sendReadStories = val;
-	AyuSettings::save();
+void GhostModeAccountSettings::setSendReadStories(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
-void GhostModeAccountSettings::setSendOnlinePackets(bool val) {
-	if (_sendOnlinePackets.current() == val) return;
-	_sendOnlinePackets = val;
-	AyuSettings::save();
+void GhostModeAccountSettings::setSendOnlinePackets(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
-void GhostModeAccountSettings::setSendUploadProgress(bool val) {
-	if (_sendUploadProgress.current() == val) return;
-	_sendUploadProgress = val;
-	AyuSettings::save();
+void GhostModeAccountSettings::setSendUploadProgress(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
-void GhostModeAccountSettings::setSendOfflinePacketAfterOnline(bool val) {
-	if (_sendOfflinePacketAfterOnline.current() == val) return;
-	_sendOfflinePacketAfterOnline = val;
-	AyuSettings::save();
+void GhostModeAccountSettings::setSendOfflinePacketAfterOnline(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
 void GhostModeAccountSettings::setMarkReadAfterAction(bool val) {
@@ -140,10 +130,8 @@ void GhostModeAccountSettings::setMarkReadAfterAction(bool val) {
 	AyuSettings::save();
 }
 
-void GhostModeAccountSettings::setUseScheduledMessages(bool val) {
-	if (_useScheduledMessages.current() == val) return;
-	_useScheduledMessages = val;
-	AyuSettings::save();
+void GhostModeAccountSettings::setUseScheduledMessages(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
 bool GhostModeAccountSettings::shouldSendWithoutSound() const {
@@ -165,57 +153,32 @@ void GhostModeAccountSettings::setSendWithoutSound(
 	AyuSettings::save();
 }
 
-void GhostModeAccountSettings::setSuggestGhostModeBeforeViewingStory(bool val) {
-	if (_suggestGhostModeBeforeViewingStory.current() == val) return;
-	_suggestGhostModeBeforeViewingStory = val;
-	AyuSettings::save();
+void GhostModeAccountSettings::setSuggestGhostModeBeforeViewingStory(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
-void GhostModeAccountSettings::setGhostModeEnabled(bool val) {
-	if (!_sendReadMessagesLocked.current()) _sendReadMessages = !val;
-	if (!_sendReadStoriesLocked.current()) _sendReadStories = !val;
-	if (!_sendOnlinePacketsLocked.current()) _sendOnlinePackets = !val;
-	if (!_sendUploadProgressLocked.current()) _sendUploadProgress = !val;
-	if (!_sendOfflinePacketAfterOnlineLocked.current()) _sendOfflinePacketAfterOnline = val;
-	AyuSettings::save();
-
-	if (val) {
-		if (const auto window = Core::App().activeWindow()) {
-			if (const auto session = window->maybeSession()) {
-				AyuWorker::markAsOnline(session);
-			}
-		}
-	}
+void GhostModeAccountSettings::setGhostModeEnabled(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
-void GhostModeAccountSettings::setSendReadMessagesLocked(bool val) {
-	if (_sendReadMessagesLocked.current() == val) return;
-	_sendReadMessagesLocked = val;
-	AyuSettings::save();
+void GhostModeAccountSettings::setSendReadMessagesLocked(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
-void GhostModeAccountSettings::setSendReadStoriesLocked(bool val) {
-	if (_sendReadStoriesLocked.current() == val) return;
-	_sendReadStoriesLocked = val;
-	AyuSettings::save();
+void GhostModeAccountSettings::setSendReadStoriesLocked(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
-void GhostModeAccountSettings::setSendOnlinePacketsLocked(bool val) {
-	if (_sendOnlinePacketsLocked.current() == val) return;
-	_sendOnlinePacketsLocked = val;
-	AyuSettings::save();
+void GhostModeAccountSettings::setSendOnlinePacketsLocked(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
-void GhostModeAccountSettings::setSendUploadProgressLocked(bool val) {
-	if (_sendUploadProgressLocked.current() == val) return;
-	_sendUploadProgressLocked = val;
-	AyuSettings::save();
+void GhostModeAccountSettings::setSendUploadProgressLocked(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
-void GhostModeAccountSettings::setSendOfflinePacketAfterOnlineLocked(bool val) {
-	if (_sendOfflinePacketAfterOnlineLocked.current() == val) return;
-	_sendOfflinePacketAfterOnlineLocked = val;
-	AyuSettings::save();
+void GhostModeAccountSettings::setSendOfflinePacketAfterOnlineLocked(bool) {
+	// [Nexgram] Запрещено правилами Telegram API (п. 1.4).
 }
 
 void to_json(nlohmann::json &j, const GhostModeAccountSettings &s) {
@@ -437,15 +400,6 @@ void AyuSettings::load() {
 		}
 	}
 
-	if (cGhost()) {
-		auto &ghost = AyuSettings::ghost();
-		ghost._sendReadMessages = false;
-		ghost._sendReadStories = false;
-		ghost._sendOnlinePackets = false;
-		ghost._sendUploadProgress = false;
-		ghost._sendOfflinePacketAfterOnline = true;
-	}
-
 	settings.validate();
 }
 
@@ -475,6 +429,7 @@ void AyuSettings::reset() {
 		from_json(json::object(), *account);
 	}
 	settings._ghostAccounts = std::move(ghostAccounts);
+	settings.validate(); // [Nexgram] умолчания AyuGram нарушают правила
 	save();
 }
 
@@ -489,6 +444,7 @@ GhostModeAccountSettings &AyuSettings::ghost(uint64 userId) {
 	auto it = settings._ghostAccounts.find(overriddenId);
 	if (it == settings._ghostAccounts.end()) {
 		auto account = std::make_unique<GhostModeAccountSettings>();
+		account->_suggestGhostModeBeforeViewingStory = false; // [Nexgram]
 		it = settings._ghostAccounts.emplace(overriddenId, std::move(account)).first;
 	}
 
@@ -574,27 +530,51 @@ void AyuSettings::validate() {
 		modified = true;
 	}
 
+	// [Nexgram] Правила Telegram API (core.telegram.org/api/terms): нельзя
+	// скрывать прочтение, онлайн и «печатает», сохранять исчезающие
+	// сообщения (1.4) и прятать официальную рекламу (3.3). Старые файлы
+	// настроек AyuGram могли это включить — выключаем при каждой загрузке.
+	const auto force = [&](auto &var, auto value) {
+		if (var.current() != value) {
+			var = value;
+			modified = true;
+		}
+	};
+	force(_saveDeletedMessages, false);
+	force(_saveMessagesHistory, false);
+	force(_saveForBots, false);
+	force(_disableAds, false);
+	force(_localPremium, false);
+	force(_spoofWebviewAsAndroid, false);
+	force(_crashReporting, false); // отчёты уходили бы авторам AyuGram
+	force(_showLReadToggleInDrawer, false);
+	force(_showGhostToggleInDrawer, false);
+	force(_showGhostToggleInTray, false);
+	for (const auto &[userId, account] : _ghostAccounts) {
+		force(account->_sendReadMessages, true);
+		force(account->_sendReadStories, true);
+		force(account->_sendOnlinePackets, true);
+		force(account->_sendUploadProgress, true);
+		force(account->_sendOfflinePacketAfterOnline, false);
+		force(account->_useScheduledMessages, false);
+		force(account->_suggestGhostModeBeforeViewingStory, false);
+	}
+
 	if (modified) {
 		save();
 	}
 }
 
-void AyuSettings::setSaveDeletedMessages(bool val) {
-	if (_saveDeletedMessages.current() == val) return;
-	_saveDeletedMessages = val;
-	save();
+void AyuSettings::setSaveDeletedMessages(bool) {
+	// [Nexgram] Запрещено, см. applyTelegramRules() в validate().
 }
 
-void AyuSettings::setSaveMessagesHistory(bool val) {
-	if (_saveMessagesHistory.current() == val) return;
-	_saveMessagesHistory = val;
-	save();
+void AyuSettings::setSaveMessagesHistory(bool) {
+	// [Nexgram] Запрещено, см. applyTelegramRules() в validate().
 }
 
-void AyuSettings::setSaveForBots(bool val) {
-	if (_saveForBots.current() == val) return;
-	_saveForBots = val;
-	save();
+void AyuSettings::setSaveForBots(bool) {
+	// [Nexgram] Запрещено, см. applyTelegramRules() в validate().
 }
 
 void AyuSettings::setFiltersEnabled(bool val) {
@@ -621,10 +601,8 @@ void AyuSettings::setSemiTransparentDeletedMessages(bool val) {
 	save();
 }
 
-void AyuSettings::setDisableAds(bool val) {
-	if (_disableAds.current() == val) return;
-	_disableAds = val;
-	save();
+void AyuSettings::setDisableAds(bool) {
+	// [Nexgram] Запрещено, см. applyTelegramRules() в validate().
 }
 
 void AyuSettings::setDisableStories(bool val) {
@@ -678,10 +656,8 @@ void AyuSettings::setWideMultiplier(double val) {
 	save();
 }
 
-void AyuSettings::setSpoofWebviewAsAndroid(bool val) {
-	if (_spoofWebviewAsAndroid.current() == val) return;
-	_spoofWebviewAsAndroid = val;
-	save();
+void AyuSettings::setSpoofWebviewAsAndroid(bool) {
+	// [Nexgram] Запрещено, см. applyTelegramRules() в validate().
 }
 
 void AyuSettings::setDisableOpenLinkWarning(bool val) {
@@ -728,10 +704,8 @@ void AyuSettings::setDisableNotificationsDelay(bool val) {
 	save();
 }
 
-void AyuSettings::setLocalPremium(bool val) {
-	if (_localPremium.current() == val) return;
-	_localPremium = val;
-	save();
+void AyuSettings::setLocalPremium(bool) {
+	// [Nexgram] Запрещено, см. applyTelegramRules() в validate().
 }
 
 void AyuSettings::setShowChannelReactions(bool val) {

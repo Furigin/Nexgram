@@ -63,7 +63,6 @@ bool ProfileStyle::empty() const {
 		&& !profileBackgroundEmoji
 		&& color < 0
 		&& profileColor < 0
-		&& !premium
 		&& avatar.isEmpty()
 		&& gifts.empty()
 		&& cover.isEmpty()
@@ -98,9 +97,6 @@ QJsonObject ProfileStyle::toJson() const {
 	}
 	if (profileColor >= 0) {
 		result.insert(u"profile_color"_q, profileColor);
-	}
-	if (premium) {
-		result.insert(u"premium"_q, true);
 	}
 	if (!avatar.isEmpty()) {
 		result.insert(u"avatar"_q, QString::fromLatin1(avatar.toBase64()));
@@ -139,7 +135,6 @@ ProfileStyle ProfileStyle::FromJson(const QJsonObject &json) {
 	result.profileColor = (profileColor >= 0 && profileColor <= 63)
 		? profileColor
 		: -1;
-	result.premium = json.value(u"premium"_q).toBool();
 	const auto avatar = QByteArray::fromBase64(
 		json.value(u"avatar"_q).toString().toLatin1());
 	if (avatar.size() <= 300 * 1024) {
@@ -177,7 +172,6 @@ struct Profiles::Original {
 	std::optional<uint8> profileColor;
 	DocumentId profileBackground = 0;
 	QString about;
-	bool premium = false;
 	PhotoId photoId = 0;
 	ImageLocation photo;
 	bool photoVideo = false;
@@ -267,6 +261,17 @@ std::optional<ProfileStyle> Profiles::style(UserId id) const {
 		return _own;
 	}
 	return std::nullopt;
+}
+
+QString Profiles::originalName(not_null<UserData*> user) const {
+	const auto i = _originals.find(peerToUser(user->id));
+	if (i == end(_originals) || !i->second) {
+		return user->name();
+	}
+	const auto &original = *i->second;
+	return original.last.isEmpty()
+		? original.first
+		: (original.first + ' ' + original.last);
 }
 
 ProfileStyle Profiles::local(UserId id) const {
@@ -652,7 +657,6 @@ void Profiles::apply(not_null<UserData*> user) {
 		original->profileColor = user->colorProfileIndex();
 		original->profileBackground = user->profileBackgroundEmojiId();
 		original->about = user->about();
-		original->premium = user->isPremium();
 		original->photoId = user->userpicPhotoId();
 		original->photo = user->userpicLocation();
 		original->photoVideo = user->userpicHasVideo();
@@ -719,17 +723,6 @@ void Profiles::apply(not_null<UserData*> user) {
 			? s.profileBackgroundEmoji
 			: o->profileBackground)) {
 		flags |= Flag::ColorProfile;
-	}
-
-	// Значок Premium (только отображение).
-	const auto wantPremium = s.premium || o->premium;
-	if (wantPremium != user->isPremium()) {
-		if (wantPremium) {
-			user->addFlags(UserDataFlag::Premium);
-		} else {
-			user->removeFlags(UserDataFlag::Premium);
-		}
-		flags |= Flag::Name;
 	}
 
 	// «О себе».

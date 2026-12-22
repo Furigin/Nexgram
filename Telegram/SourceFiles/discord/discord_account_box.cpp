@@ -2,11 +2,13 @@
 #include "discord/discord_account_box.h"
 
 #include "discord/discord_backend.h"
+#include "nexgram/nexgram_web_apps.h"
 #include "qr/qr_generate.h"
 #include "settings.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/fields/password_input.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
 #include "ui/painter.h"
 
@@ -68,7 +70,18 @@ void TokenBox(not_null<Ui::GenericBox*> box) {
 		input->moveToLeft(0, 0);
 		wrap->resize(width, input->height());
 	}, wrap->lifetime());
+	// Без явного согласия не подключаем: риск — потеря аккаунта Discord.
+	const auto agree = box->addRow(object_ptr<Ui::Checkbox>(
+		box,
+		u"Понимаю: Discord запрещает такой вход и может навсегда "
+			"заблокировать аккаунт"_q,
+		false,
+		st::defaultBoxCheckbox));
 	const auto submit = [=] {
+		if (!agree->checked()) {
+			box->showToast(u"Сначала отметь, что понимаешь риск."_q);
+			return;
+		}
 		const auto token = input->getLastText().trimmed();
 		if (token.isEmpty()) {
 			input->showError();
@@ -98,6 +111,61 @@ rpl::producer<QString> AccountLabel() {
 			? u"подключение…"_q
 			: u"не выполнен вход"_q;
 	});
+}
+
+void ChoiceBox(not_null<Ui::GenericBox*> box) {
+	const auto part = [&](
+			const QString &title,
+			const QString &text,
+			const QString &action,
+			const style::RoundButton &st,
+			Fn<void()> callback) {
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			rpl::single(title),
+			st::defaultSubsectionTitle));
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box,
+			rpl::single(text),
+			st::boxLabel));
+		box->addSkip(style::ConvertScale(8));
+		const auto button = box->addRow(object_ptr<Ui::RoundButton>(
+			box,
+			rpl::single(action),
+			st));
+		button->setClickedCallback(std::move(callback));
+		box->addSkip(style::ConvertScale(18));
+	};
+	box->setTitle(rpl::single(u"Discord"_q));
+	box->setWidth(st::boxWideWidth);
+	part(
+		u"Официальный Discord в окне"_q,
+		u"Обычный сайт discord.com в отдельном окне: серверы, личка, "
+			"уведомления. То же самое, что открыть его в браузере."_q,
+		u"Открыть"_q,
+		st::defaultActiveButton,
+		[=] {
+			box->closeBox();
+			Nexgram::OpenWebApp(Nexgram::WebApp::Discord);
+		});
+	const auto connected = Backend::Instance().accountValue().current().value(
+		u"state"_q).toString() == u"logged_in"_q;
+	part(
+		u"Чаты Discord в списке Telegram"_q,
+		u"Личка Discord лежит рядом с чатами Telegram. Удобно, но Discord "
+			"запрещает сторонние клиенты и может навсегда заблокировать "
+			"аккаунт. Nexgram шлёт мало запросов, но риск остаётся. Важный "
+			"аккаунт так не подключай."_q,
+		connected ? u"Настроить или отключить"_q : u"Подключить с риском"_q,
+		st::defaultLightButton,
+		[=] { box->uiShow()->showBox(Box(AccountBox)); });
+	if (Nexgram::WebAppUsed(Nexgram::WebApp::Discord)) {
+		box->addLeftButton(rpl::single(u"Выйти из окна Discord"_q), [=] {
+			Nexgram::ForgetWebApp(Nexgram::WebApp::Discord);
+			box->closeBox();
+		});
+	}
+	box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
 }
 
 void AccountBox(not_null<Ui::GenericBox*> box) {
@@ -171,10 +239,19 @@ void AccountBox(not_null<Ui::GenericBox*> box) {
 
 	// Запасной способ: QR. Discord часто просит на нём капчу,
 	// а обходить её мы не будем — поэтому основной способ токен.
+	const auto agree = box->addRow(object_ptr<Ui::Checkbox>(
+		box,
+		u"Понимаю риск блокировки аккаунта Discord"_q,
+		false,
+		st::defaultBoxCheckbox));
 	const auto qrLink = box->addRow(object_ptr<Ui::LinkButton>(
 		box,
 		u"Войти по QR-коду (Discord может попросить капчу)"_q));
 	qrLink->setClickedCallback([=] {
+		if (!agree->checked()) {
+			box->showToast(u"Сначала отметь, что понимаешь риск."_q);
+			return;
+		}
 		state->waitingQr = true;
 		state->status = u"Получаю QR-код…"_q;
 		Backend::Instance().send(QJsonObject{

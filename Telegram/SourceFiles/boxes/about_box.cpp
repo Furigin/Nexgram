@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/about_box.h"
+#include "discord/nexgram_brand.h" // [Nexgram]
 
 #include "base/platform/base_platform_info.h"
 #include "core/application.h"
@@ -47,11 +48,11 @@ rpl::producer<TextWithEntities> Text() {
 		lt_gpl_link,
 		rpl::single(tr::link(
 			"GNU GPL",
-			"https://github.com/AyuGram/AyuGramDesktop/blob/dev/LICENSE")),
+			"https://github.com/Furigin/Nexgram/blob/main/LICENSE")),
 		lt_github_link,
 		rpl::single(tr::link(
 			"GitHub",
-			"https://github.com/AyuGram/AyuGramDesktop")),
+			"https://github.com/Furigin/Nexgram")),
 		tr::marked);
 }
 
@@ -60,7 +61,7 @@ rpl::producer<TextWithEntities> Text() {
 void AboutBox(
 		not_null<Ui::GenericBox*> box,
 		Window::SessionController *controller) {
-	box->setTitle(rpl::single(u"AyuGram Desktop"_q));
+	box->setTitle(rpl::single(u"Nexgram "_q + Nexgram::Version()));
 
 	auto layout = box->verticalLayout();
 
@@ -91,21 +92,12 @@ void AboutBox(
 		Ui::AddSkip(layout, st::aboutSkip);
 	};
 
+	// [Nexgram] Правила Telegram (п. 2.2): сказать, что клиент сторонний.
+	addText(rpl::single(tr::marked(u"Неофициальный клиент Telegram на "
+		"Telegram API. Основан на AyuGram и Telegram Desktop."_q)));
 	addText(Text());
 
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	if (controller) {
-		const auto weak = base::make_weak(controller);
-		box->addLeftButton(rpl::single(u"@AyuGramReleases"_q), [=] {
-			box->closeBox();
-			if (const auto strong = weak.get()) {
-				strong->showPeerByLink(Window::PeerByLinkInfo{
-					.usernameOrId = u"ayugramreleases"_q,
-				});
-			}
-		});
-	}
-
 	box->setWidth(st::aboutWidth);
 }
 

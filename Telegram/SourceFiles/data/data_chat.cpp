@@ -74,7 +74,8 @@ bool ChatData::isAyuNoForwards() const {
 }
 
 bool ChatData::allowsForwarding() const {
-	return !(flags() & Flag::NoForwards);
+	// [Nexgram] Запрет автора на копирование и пересылку соблюдаем.
+	return !(flags() & (Flag::NoForwards | Flag::AyuNoForwards));
 }
 
 bool ChatData::canEditInformation() const {

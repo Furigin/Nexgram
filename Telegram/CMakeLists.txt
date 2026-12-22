@@ -160,8 +160,14 @@ set(ayugram_files
         discord/discord_guard.h
         nexgram/nexgram_profile_ui.cpp
         nexgram/nexgram_profile_ui.h
+        nexgram/nexgram_api.cpp
+        nexgram/nexgram_api.h
+        nexgram/nexgram_card.cpp
+        nexgram/nexgram_card.h
         nexgram/nexgram_chat_themes.cpp
         nexgram/nexgram_chat_themes.h
+        nexgram/nexgram_dev.cpp
+        nexgram/nexgram_dev.h
         nexgram/nexgram_now_playing.cpp
         nexgram/nexgram_now_playing.h
         nexgram/nexgram_profiles.cpp
@@ -170,6 +176,8 @@ set(ayugram_files
         nexgram/nexgram_settings.h
         nexgram/nexgram_updater.cpp
         nexgram/nexgram_updater.h
+        nexgram/nexgram_web_apps.cpp
+        nexgram/nexgram_web_apps.h
         discord/discord_emoji.cpp
         discord/discord_emoji.h
         discord/nexgram_brand.h
@@ -210,8 +218,6 @@ set(ayugram_files
         ayu/ui/settings/settings_chats.h
         ayu/ui/settings/settings_general.cpp
         ayu/ui/settings/settings_general.h
-        ayu/ui/settings/settings_ayu.cpp
-        ayu/ui/settings/settings_ayu.h
         ayu/ui/settings/settings_filters.cpp
         ayu/ui/settings/settings_filters.h
         ayu/ui/settings/settings_main.cpp
@@ -3645,4 +3651,12 @@ if (LINUX AND DESKTOP_APP_USE_PACKAGED)
     install(FILES "../lib/xdg/com.ayugram.desktop.desktop" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/com.ayugram.desktop.service" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/dbus-1/services")
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/com.ayugram.desktop.metainfo.xml" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/metainfo")
+endif()
+
+# [Nexgram] Окно WhatsApp / Discord на WebView2. Путь к заголовкам — только
+# этому файлу: общий параметр цели пересобрал бы весь проект.
+if (WIN32)
+    set_source_files_properties(${src_loc}/nexgram/nexgram_web_apps.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}/packages/Microsoft.Web.WebView2/build/native/include"
+    )
 endif()

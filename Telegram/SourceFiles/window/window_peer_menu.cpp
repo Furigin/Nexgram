@@ -2026,7 +2026,7 @@ void Filler::fillHistoryActions() {
 	{
 		const auto peer = _peer;
 		const auto controller = _controller;
-		_addAction(u"Фон чата (Nexgram)"_q, [=] {
+		_addAction(u"Фон чата"_q, [=] {
 			controller->show(Box(Nexgram::ChatThemeBox, controller, peer));
 		}, &st::menuIconPalette);
 	}

@@ -3026,7 +3026,7 @@ void AddSelectRestrictionAction(
 		not_null<HistoryItem*> item,
 		bool addIcon) {
 	const auto peer = item->history()->peer;
-	if ((!peer->isAyuNoForwards() && !AyuForward::isAyuForwardNeeded(item))
+	if ((peer->allowsForwarding() && !item->forbidsForward())
 		|| item->isSponsored()) {
 		return;
 	}
@@ -3041,9 +3041,19 @@ void AddSelectRestrictionAction(
 		((addIcon && !user)
 			? st::historySponsoredAboutMenuLabelPosition
 			: st::historyHasCustomEmojiPosition),
-		tr::ayu_UnforwardableContextMenuText(
-			tr::now,
-			tr::rich),
+		((user && !user->isBot())
+			? ((user->flags() & UserDataFlag::NoForwardsMyEnabled)
+				? tr::lng_context_noforwards_info_mine(tr::now, tr::rich)
+				: tr::lng_context_noforwards_info_his(
+					tr::now,
+					lt_user,
+					tr::marked(user->shortName()),
+					tr::rich))
+			: user
+			? tr::lng_context_noforwards_info_bot(tr::now, tr::rich)
+			: peer->isBroadcast()
+			? tr::lng_context_noforwards_info_channel(tr::now, tr::rich)
+			: tr::lng_context_noforwards_info_group(tr::now, tr::rich)),
 		(addIcon && !user) ? &st::menuIconCopyright : nullptr);
 	button->setAttribute(Qt::WA_TransparentForMouseEvents);
 	menu->addAction(std::move(button));
@@ -3137,7 +3147,9 @@ TextWithEntities TransribedText(not_null<HistoryItem*> item) {
 }
 
 bool ItemHasTtl(HistoryItem *item) {
-	return false; // AyuGram: allow downloading files with ttl
+	// [Nexgram] Исчезающие файлы сохранять нельзя.
+	const auto media = item ? item->media() : nullptr;
+	return media && (media->ttlSeconds() > 0);
 }
 
 } // namespace HistoryView

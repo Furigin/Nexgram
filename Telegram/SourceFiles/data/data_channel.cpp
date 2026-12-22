@@ -798,7 +798,8 @@ bool ChannelData::isAyuNoForwards() const {
 }
 
 bool ChannelData::allowsForwarding() const {
-	return !(flags() & Flag::NoForwards);
+	// [Nexgram] Запрет автора на копирование и пересылку соблюдаем.
+	return !(flags() & (Flag::NoForwards | Flag::AyuNoForwards));
 }
 
 bool ChannelData::canViewMembers() const {

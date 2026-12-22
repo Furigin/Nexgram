@@ -92,6 +92,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/utils/telegram_helpers.h"
 #include "boxes/abstract_box.h"
 #include "lang_auto.h"
+#include "discord/nexgram_brand.h" // [Nexgram]
+#include "nexgram/nexgram_profile_ui.h"
+#include "nexgram/nexgram_settings.h"
+#include "nexgram/nexgram_web_apps.h"
+#include "ui/layers/generic_box.h"
 #include "styles/style_ayu_icons.h"
 #include "styles/style_info.h"
 
@@ -117,9 +122,7 @@ constexpr auto kPlayStatusLimit = 12;
 
 [[nodiscard]] rpl::producer<TextWithEntities> SetStatusLabel(
 		not_null<Main::Session*> session) {
-	return tr::ayu_AyuPreferences() | rpl::map([](const QString &text) {
-		return tr::link(text);
-	});
+	return rpl::single(tr::link(u"Оформить профиль"_q)); // [Nexgram]
 }
 
 } // namespace
@@ -400,8 +403,8 @@ MainMenu::MainMenu(
 	parentResized();
 
 	_telegram->setMarkedText(tr::link(
-		u"AyuGram Desktop"_q,
-		u"https://ayugram.one"_q));
+		u"Nexgram "_q + Nexgram::Version(),
+		u"https://github.com/"_q + Nexgram::Repository()));
 	_telegram->setLinksTrusted();
 	// The canary version is too long for the "Version {version}" form.
 	_version->setMarkedText(
@@ -679,7 +682,10 @@ void MainMenu::setupAccountsToggle() {
 
 void MainMenu::setupSetEmojiStatus() {
 	_setEmojiStatus->overrideLinkClickHandler([=] {
-		_controller->showSettings(Settings::AyuMain::Id());
+		_controller->show(Box( // [Nexgram]
+			Nexgram::StyleBox,
+			_controller,
+			_controller->session().user()));
 	});
 }
 
@@ -739,6 +745,30 @@ void MainMenu::setupMenu() {
 		return result->entity();
 	};
 	if (!_controller->session().supportMode()) {
+		// [Nexgram] Свои функции — первыми.
+		addAction(
+			rpl::single(u"Nexgram"_q),
+			{ &st::menuIconPalette }
+		)->setClickedCallback([=] {
+			controller->showSettings(Settings::NexgramSettingsId());
+		});
+		addAction(
+			Nexgram::WebAppUnreadValue(
+				Nexgram::WebApp::WhatsApp
+			) | rpl::map([](int unread) {
+				return unread
+					? u"WhatsApp (%1)"_q.arg(unread)
+					: u"WhatsApp"_q;
+			}),
+			{ &st::menuIconChats }
+		)->setClickedCallback([=] {
+			controller->window().hideSettingsAndLayer();
+			Nexgram::OpenWebApp(Nexgram::WebApp::WhatsApp);
+		});
+		_menu->add(
+			object_ptr<Ui::PlainShadow>(_menu),
+			{ 0, st::mainMenuSkip, 0, st::mainMenuSkip });
+
 		if (settings.showMyProfileInDrawer())
 		_menu->add(
 			CreateButtonWithIcon(
@@ -801,37 +831,10 @@ void MainMenu::setupMenu() {
 			controller->showPeerHistory(controller->session().user());
 		});
 
-		if (settings.showLReadToggleInDrawer()) {
-			addAction(
-				tr::ayu_LReadMessages(),
-				{ &st::ayuLReadMenuIcon }
-			)->setClickedCallback([=] {
-				auto &ghost = AyuSettings::ghost(&controller->session());
-				const auto prev = ghost.sendReadMessages();
-				ghost.setSendReadMessages(false);
-
-				const auto chats = controller->session().data().chatsList();
-				MarkAsReadChatList(chats);
-
-				ghost.setSendReadMessages(prev);
-			});
-		}
-
 		if (settings.showSReadToggleInDrawer()) {
 			const auto callback = [=](Fn<void()> &&close) {
-				auto &ghost = AyuSettings::ghost(&controller->session());
-				const auto prev = ghost.sendReadMessages();
-				ghost.setSendReadMessages(true);
-
 				auto chats = controller->session().data().chatsList();
 				MarkAsReadChatList(chats);
-
-				// slight delay for forums to send packets
-				dispatchToMainThread(crl::guard(controller, [=] {
-					AyuSettings::ghost(
-						&controller->session()
-					).setSendReadMessages(prev);
-				}), 200);
 				close();
 			};
 
@@ -945,24 +948,6 @@ void MainMenu::setupMenu() {
 		}
 	}, _nightThemeToggle->lifetime());
 
-	}
-
-	if (settings.showGhostToggleInDrawer()) {
-		const auto session = &controller->session();
-		auto ghostActiveChanges = settings.useGlobalGhostModeValue(
-		) | rpl::map([=](bool) {
-			return AyuSettings::ghost(session).ghostModeActiveValue();
-		}) | rpl::flatten_latest();
-
-		const auto ghostModeToggle = addAction(
-			tr::ayu_GhostModeToggle(),
-			{ &st::ayuGhostIcon }
-		)->toggleOn(std::move(ghostActiveChanges));
-
-		ghostModeToggle->toggledChanges(
-		) | rpl::on_next([=](bool ghostMode) {
-			AyuSettings::ghost(session).setGhostModeEnabled(ghostMode);
-		}, ghostModeToggle->lifetime());
 	}
 
 	if (settings.showStreamerToggleInDrawer()) {

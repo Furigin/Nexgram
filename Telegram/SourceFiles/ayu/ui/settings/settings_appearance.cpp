@@ -261,13 +261,6 @@ void BuildChatFolders(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 void BuildTrayElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	builder.addSubsectionTitle(tr::ayu_TrayElementsHeader());
 
-	ayu.addSettingToggle({
-		.id = u"ayu/showGhostToggleInTray"_q,
-		.title = tr::ayu_EnableGhostModeTray(),
-		.getter = &AyuSettings::showGhostToggleInTray,
-		.setter = &AyuSettings::setShowGhostToggleInTray,
-	});
-
 #if defined Q_OS_WIN || defined Q_OS_MAC
 	ayu.addSettingToggle({
 		.id = u"ayu/showStreamerToggleInTray"_q,
@@ -338,13 +331,6 @@ void BuildDrawerElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.icon = { &st::menuIconSavedMessages },
 	});
 	ayu.addSettingToggle({
-		.id = u"ayu/showLReadToggleInDrawer"_q,
-		.title = tr::ayu_LReadMessages(),
-		.getter = &AyuSettings::showLReadToggleInDrawer,
-		.setter = &AyuSettings::setShowLReadToggleInDrawer,
-		.icon = { &st::ayuLReadMenuIcon },
-	});
-	ayu.addSettingToggle({
 		.id = u"ayu/showSReadToggleInDrawer"_q,
 		.title = tr::ayu_SReadMessages(),
 		.getter = &AyuSettings::showSReadToggleInDrawer,
@@ -376,14 +362,6 @@ void BuildDrawerElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.setter = &AyuSettings::setShowNightModeToggleInDrawer,
 		.icon = { &st::menuIconNightMode },
 	});
-	ayu.addSettingToggle({
-		.id = u"ayu/showGhostToggleInDrawer"_q,
-		.title = tr::ayu_GhostModeToggle(),
-		.getter = &AyuSettings::showGhostToggleInDrawer,
-		.setter = &AyuSettings::setShowGhostToggleInDrawer,
-		.icon = { &st::ayuGhostIcon },
-	});
-
 #if defined Q_OS_WIN || defined Q_OS_MAC
 	ayu.addSettingToggle({
 		.id = u"ayu/showStreamerToggleInDrawer"_q,

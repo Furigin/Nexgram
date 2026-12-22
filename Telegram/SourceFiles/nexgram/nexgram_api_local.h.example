@@ -1,0 +1,5 @@
+// Свой ключ с https://my.telegram.org → API development tools.
+#pragma once
+
+#define NEXGRAM_API_ID 12345
+#define NEXGRAM_API_HASH "0123456789abcdef0123456789abcdef"

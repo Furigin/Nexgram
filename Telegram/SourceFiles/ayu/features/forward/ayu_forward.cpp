@@ -116,13 +116,11 @@ bool isAyuForwardNeeded(const std::vector<not_null<HistoryItem*>> &items) {
 }
 
 bool isAyuForwardNeeded(not_null<HistoryItem*> item) {
-	return item->isDeleted()
-		|| item->isAyuNoForwards()
-		|| (item->media() && item->media()->ttlSeconds());
+	return false; // [Nexgram] Обходить запрет на пересылку нельзя.
 }
 
 bool isFullAyuForwardNeeded(not_null<HistoryItem*> item) {
-	return item->from()->isAyuNoForwards() || item->history()->peer->isAyuNoForwards();
+	return false; // [Nexgram] См. isAyuForwardNeeded().
 }
 
 namespace {

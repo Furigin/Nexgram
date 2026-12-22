@@ -30,6 +30,9 @@ void StyleBox(
 	not_null<Window::SessionController*> controller,
 	not_null<UserData*> user);
 
+// Подключена ли синхронизация (видят ли оформление друзья).
+[[nodiscard]] rpl::producer<bool> SyncConnectedValue();
+
 // Окно синхронизации: адрес сервера, подтверждение через бота.
 void SyncBox(not_null<Ui::GenericBox*> box);
 

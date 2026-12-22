@@ -782,7 +782,7 @@ bool UserData::readDatesPrivate() const {
 }
 
 bool UserData::allowsForwarding() const {
-	return true;
+	return !isAyuNoForwards(); // [Nexgram]
 }
 
 bool UserData::isAyuNoForwards() const {

@@ -1285,15 +1285,9 @@ TextWithEntities reverseLocalPremiumEmoji(
 		if (entity.type() != EntityType::CustomEmoji) {
 			continue;
 		}
-		const auto shouldConvert = entity.isLocal()
-			? (isForQuote
-				|| (!history->peer->isSelf()
-					&& !premium
-					&& !emojiAllowed(entity)))
-			: (!isForQuote
-				&& !history->peer->isSelf()
-				&& !premium
-				&& !emojiAllowed(entity));
+		// [Nexgram] Обход Premium ссылкой tg://emoji убран: в отправляемых
+		// сообщениях лишние эмодзи уберёт сам Telegram.
+		const auto shouldConvert = isForQuote && entity.isLocal();
 		if (shouldConvert) {
 			entity = EntityInText(
 				EntityType::CustomUrl,

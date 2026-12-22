@@ -96,6 +96,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 // AyuGram includes
 #include "ayu/ui/settings/settings_main.h"
 #include "ayu/ui/utils/ayu_profile_values.h"
+#include "nexgram/nexgram_settings.h" // [Nexgram]
 #include "ayu/utils/telegram_helpers.h"
 
 
@@ -394,10 +395,11 @@ void BuildSectionButtons(SectionBuilder &builder) {
 	const auto showOther = builder.showOther();
 
 	builder.addSectionButton({
-		.title = tr::ayu_AyuPreferences(),
-		.targetSection = AyuMain::Id(),
-		.icon = { &st::menuIconPremium },
-		.keywords = { u"ayu"_q },
+		// [Nexgram] Свои функции первыми, настройки AyuGram — внутри них.
+		.title = rpl::single(u"Nexgram"_q),
+		.targetSection = NexgramSettingsId(),
+		.icon = { &st::menuIconPalette },
+		.keywords = { u"nexgram"_q, u"whatsapp"_q, u"discord"_q },
 	});
 	builder.addSkip();
 	builder.addDivider();

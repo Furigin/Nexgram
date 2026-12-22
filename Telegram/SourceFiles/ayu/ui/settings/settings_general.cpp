@@ -271,18 +271,26 @@ void BuildQoLToggles(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.setter = &AyuSettings::setShowMessageSeconds,
 	});
 
+	// [Nexgram] Переехало из раздела призрака, который убран.
+	ayu.addToggle({
+		.id = u"ayu/sendWithoutSound"_q,
+		.title = rpl::single(u"Всегда отправлять без звука"_q),
+		.getter = [] {
+			return AyuSettings::ghost().sendWithoutSound()
+				== SendWithoutSoundOption::Always;
+		},
+		.setter = [](bool value) {
+			AyuSettings::ghost().setSendWithoutSound(value
+				? SendWithoutSoundOption::Always
+				: SendWithoutSoundOption::Never);
+		},
+	});
+
 	BuildShowPeerId(builder);
 
 	ayu.addSectionDivider();
 
 	builder.addSubsectionTitle(rpl::single(u"Webview"_q));
-
-	ayu.addSettingToggle({
-		.id = u"ayu/spoofWebviewAsAndroid"_q,
-		.title = tr::ayu_SettingsSpoofWebviewAsAndroid(),
-		.getter = &AyuSettings::spoofWebviewAsAndroid,
-		.setter = &AyuSettings::setSpoofWebviewAsAndroid,
-	});
 
 	ayu.addCollapsibleToggle({
 		.id = u"ayu/biggerWindow"_q,
